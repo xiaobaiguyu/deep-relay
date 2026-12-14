@@ -1,8 +1,10 @@
-# Deep Relay — last shift of the abyssal relay
+# Deep Relay — five divers, three abyssal relays, enemy intent you can read
 
-A turn-based tactics game for the browser. Five divers — Rigger, Cutter, Sonar,
-Lantern and Medic — hold three relay stations on the abyssal plain against the
-noise-born: Noise Husks, Stingers, Spitters, Sirens and Pressure Brutes.
+A turn-based tactics game in three chapters for the browser. Five divers —
+Rigger, Cutter, Sonar, Lantern and Medic — hold three relay stations on the
+abyssal plain against the noise-born: Noise Husks, Stingers, Spitters,
+Sirens and Pressure Brutes. Every enemy telegraphs its exact target and
+damage before it moves: read the intent lines, then break them.
 
 ## How to play
 
@@ -44,7 +46,9 @@ Open `game/index.html` in a desktop browser (works offline, no build step).
 
 ## Structure
 
-- `game/src/main.js` — the whole game: data, rules, enemy AI, rendering, input.
+- `game/src/data.js` — terrain, unit kinds, status effects and the three maps.
+- `game/src/audio.js` — WebAudio beeps and layered sound cues.
+- `game/src/main.js` — rules, enemy AI, rendering, input, briefing and debrief.
 - `main.ts` — hands the game in: copies `game/` and `screenshots/` to `/output`
   and writes the dossier with the vendored make.fun library.
 - `screenshots/` — real renders of the game (`?shot=briefing|cover|skill|kelp|victory`).

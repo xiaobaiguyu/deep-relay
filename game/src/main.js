@@ -13,6 +13,11 @@
 // NORMAL/HARD pick); a coach bar under the board always names the next
 // step, END TURN asks twice while divers are still ready, and every map
 // ends on a debrief panel with the dive's numbers.
+// Files: data.js (terrain/kinds/maps tables), audio.js (beeps and cues),
+// main.js (rules, enemy AI, rendering, input — this file).
+
+import { TERRAIN, KINDS, STATUS_INFO, HERO_NAMES, MAPS } from './data.js';
+import { beep, cue } from './audio.js';
 
 const W = 1280, H = 720;
 const COLS = 11, ROWS = 8, TILE = 64;
@@ -36,74 +41,6 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const dist = (a, b) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
 const key = (x, y) => x + ',' + y;
 
-const TERRAIN = {
-  '.': { name: 'Seabed', cost: 1, def: 0 },
-  'f': { name: 'Kelp forest', cost: 2, def: 2 },
-  'h': { name: 'Rock shelf', cost: 2, def: 1, atk: 1 },
-  '~': { name: 'Trench', cost: 99, def: 0 },
-  'e': { name: 'Thermal vent', cost: 1, def: 0, burn: 3 },
-  's': { name: 'Sonar beacon', cost: 1, def: 1, heal: 5 },
-  'r': { name: 'Wreck', cost: 1, def: 2 },
-};
-
-// `strong` = clash advantage: +4 damage against those kinds (shown in forecast).
-// Foe `skill` = enemy AI ability on cooldown (shockwave / hex / acid / dash / swarm).
-const KINDS = {
-  warden: { name: 'Rigger', glyph: 'R', hp: 42, move: 4, rMin: 1, rMax: 1, atk: 14, def: 4, spd: 5, strong: ['stinger', 'husk'],
-    skill: 'Bulkhead', skillText: 'Adjacent allies gain +3 DEF until next round.', color: '#f2b04a', dark: '#8a5a1d' },
-  lancer: { name: 'Cutter', glyph: 'C', hp: 34, move: 5, rMin: 1, rMax: 2, atk: 13, def: 2, spd: 8, strong: ['spitter', 'hexer'],
-    skill: 'Cutting Line', skillText: 'Strike every enemy in a straight line of 3.', color: '#57c7e3', dark: '#1f6d86' },
-  archer: { name: 'Sonar', glyph: 'S', hp: 30, move: 4, rMin: 2, rMax: 4, atk: 12, def: 1, spd: 7, strong: ['stinger', 'hexer'],
-    skill: 'Sonar Pulse', skillText: 'Pulse a tile and its neighbours; slows what it hits.', color: '#8fe388', dark: '#3c7a35' },
-  pyre:   { name: 'Lantern', glyph: 'L', hp: 28, move: 3, rMin: 2, rMax: 3, atk: 15, def: 1, spd: 6, strong: ['brute', 'husk'],
-    skill: 'Flare Nova', skillText: 'Flare-blast enemies within 2 tiles; sets them burning.', color: '#ff7a59', dark: '#96351f' },
-  medic:  { name: 'Medic', glyph: 'M', hp: 33, move: 4, rMin: 1, rMax: 1, atk: 9, def: 2, spd: 6, strong: ['husk'],
-    skill: 'Mend', skillText: 'Heal an ally within 3 tiles for 14 HP and cleanse status.', color: '#f6e7c8', dark: '#9a7c46' },
-  husk:   { name: 'Noise Husk', glyph: 'h', hp: 22, move: 4, rMin: 1, rMax: 1, atk: 8, def: 1, spd: 4, strong: ['medic'], skill: 'Swarm',
-    skillText: '+2 ATK when another noise-born stands beside its target.', color: '#9aa3b8', dark: '#454c5e' },
-  stinger:{ name: 'Stinger', glyph: 's', hp: 17, move: 6, rMin: 1, rMax: 1, atk: 9, def: 0, spd: 9, strong: ['archer', 'pyre'], skill: 'Dash',
-    skillText: 'Dashes 2 extra tiles when it cannot reach a diver.', color: '#c792ea', dark: '#5e3a86' },
-  brute:  { name: 'Pressure Brute', glyph: 'B', hp: 40, move: 3, rMin: 1, rMax: 1, atk: 12, def: 3, spd: 3, strong: ['warden'], skill: 'Shockwave',
-    skillText: 'Slams adjacent divers for 5 and shoves them back.', color: '#e05a4e', dark: '#7c271e' },
-  spitter:{ name: 'Spitter', glyph: 'x', hp: 19, move: 4, rMin: 2, rMax: 3, atk: 8, def: 1, spd: 5, strong: ['warden', 'medic'], skill: 'Acid',
-    skillText: 'Its spit melts armour: -2 DEF for 2 rounds.', color: '#7fd08a', dark: '#35663d' },
-  hexer:  { name: 'Siren', glyph: 'X', hp: 21, move: 4, rMin: 2, rMax: 3, atk: 10, def: 1, spd: 6, strong: ['pyre', 'lancer'], skill: 'Hex',
-    skillText: 'Hexes the strongest diver in range: -3 ATK for 2 rounds.', color: '#e36fb0', dark: '#7c2c58' },
-};
-const STATUS_INFO = {
-  burn: { icon: '♨', color: '#fb923c', text: 'burning 3/round' },
-  acid: { icon: '☣', color: '#a3e635', text: '-2 DEF' },
-  hex: { icon: '✧', color: '#f472b6', text: '-3 ATK' },
-  slow: { icon: '◌', color: '#7dd3fc', text: '-2 MOVE' },
-  mark: { icon: '◎', color: '#fde68a', text: '+2 damage taken' },
-};
-const HERO_NAMES = { warden: 'Bram', lancer: 'Sera', archer: 'Tilo', pyre: 'Maren', medic: 'Odile' };
-
-// objective: rout = silence every noise-born; charge = end 3 player phases
-// with a diver on the sonar beacon (or rout); behead = down the Prime.
-// events: telegraphed reinforcements arriving at the start of that round.
-const MAPS = [
-  { title: 'I · The Broken Relay', goal: 'Silence the noise-born. Hold the beacon.', objective: 'rout',
-    grid: ['..f....f...', '.f..~~...r.', '....~~..f..', '.h..~~..e..',
-           '..r.s...h..', '.f..~~...f.', '....~~..r..', '..e....f...'],
-    heroes: [['warden', 1, 3], ['lancer', 1, 4], ['archer', 0, 2], ['pyre', 0, 5], ['medic', 1, 6]],
-    foes: [['husk', 8, 2], ['husk', 9, 4], ['stinger', 8, 5], ['spitter', 10, 3], ['brute', 9, 1], ['husk', 7, 6]],
-    events: [] },
-  { title: 'II · Kelp Hollow', goal: 'Charge the beacon: end 3 turns on it — or silence them all.', objective: 'charge', chargeNeed: 3,
-    grid: ['.ff...e..f.', 'f...r...ff.', '..e..ff....', '.r.f....e.r',
-           '....s..f...', 'e..f....r..', '.ff..e...f.', '..r...ff.e.'],
-    heroes: [['warden', 1, 4], ['lancer', 2, 3], ['archer', 0, 6], ['pyre', 1, 2], ['medic', 0, 4]],
-    foes: [['stinger', 8, 1], ['husk', 9, 3], ['hexer', 10, 2], ['brute', 8, 5], ['spitter', 10, 6], ['stinger', 7, 6], ['husk', 9, 0]],
-    events: [{ round: 4, warn: 'Something fast is circling the kelp…', foes: [['stinger', 10, 0], ['stinger', 10, 7]] }] },
-  { title: 'III · The Last Relay', goal: 'Behead the Pressure Prime. The rest will scatter.', objective: 'behead',
-    grid: ['..r..h..r..', '.f...~~..f.', '....h~~....', '.e..r.s..e.',
-           '..f....f...', '.h..~~...h.', '....~~..r..', '..r..e..f..'],
-    heroes: [['warden', 2, 4], ['lancer', 1, 3], ['archer', 0, 2], ['pyre', 1, 6], ['medic', 0, 5]],
-    foes: [['brute', 9, 2], ['brute', 9, 5], ['hexer', 10, 4], ['stinger', 8, 0], ['stinger', 8, 7],
-           ['spitter', 10, 1], ['husk', 7, 3], ['husk', 7, 4]],
-    prime: [9, 2],
-    events: [{ round: 4, warn: 'The trench is humming — husks incoming…', foes: [['husk', 10, 0], ['husk', 10, 7]] }] },
-];
 
 let G = null;
 function makeUnit(kind, side, x, y) {
@@ -238,35 +175,6 @@ function select(u) {
 }
 
 // ---------- effects & sound ----------
-let AC = null;
-function beep(f, d = 0.08, type = 'sine', g = 0.05) {
-  try {
-    AC = AC || new (window.AudioContext || window.webkitAudioContext)();
-    if (AC.state === 'suspended') AC.resume();
-    const o = AC.createOscillator(), gn = AC.createGain();
-    o.type = type; o.frequency.value = f;
-    gn.gain.setValueAtTime(g, AC.currentTime);
-    gn.gain.exponentialRampToValueAtTime(0.0001, AC.currentTime + d);
-    o.connect(gn).connect(AC.destination); o.start(); o.stop(AC.currentTime + d);
-  } catch (e) { /* silent */ }
-}
-// Layered cues: short pitch sequences so select / kill / warn / win / lose
-// are told apart by ear. All reuse beep(); a blocked AudioContext (no user
-// gesture yet) simply stays silent and never throws into gameplay.
-function cue(name) {
-  const seq = {
-    start: [[440, 0], [660, 90], [880, 180]],
-    kill: [[880, 0], [1318, 70]],
-    diverDown: [[392, 0], [311, 130], [233, 260]],
-    warn: [[220, 0], [220, 140]],
-    mapclear: [[659, 0], [784, 110], [1046, 220]],
-    victory: [[523, 0], [659, 120], [784, 240], [1046, 360], [1318, 520]],
-    defeat: [[330, 0], [262, 180], [196, 380]],
-  }[name] || [];
-  for (const [f, ms] of seq)
-    setTimeout(() => beep(f, name === 'victory' || name === 'defeat' ? 0.34 : 0.14,
-      name === 'warn' ? 'square' : 'triangle', 0.05), ms);
-}
 const tileCX = x => BX + x * TILE + TILE / 2;
 const tileCY = y => BY + y * TILE + TILE / 2;
 function burst(x, y, color, n = 16, spd = 130) {
@@ -890,6 +798,59 @@ function paintUnitBody(kind, side, flash, cx, cy) {
     ctx.fillStyle = '#fb7185';
     ctx.beginPath(); ctx.arc(cx - 3.6, cy - 12, 2.6, 0, 7); ctx.arc(cx + 3.6, cy - 12, 2.6, 0, 7); ctx.fill();
   }
+  // Silhouette kit: one unmistakable accessory per kind, readable shrunk.
+  ctx.lineCap = 'round';
+  if (kind === 'warden') { // bulkhead shield
+    ctx.fillStyle = '#f59e0b'; rr(cx - 26, cy - 8, 11, 26, 4); ctx.fill();
+    ctx.strokeStyle = '#78350f'; ctx.lineWidth = 2; rr(cx - 26, cy - 8, 11, 26, 4); ctx.stroke();
+  } else if (kind === 'lancer') { // cutting spear
+    ctx.strokeStyle = '#e0f2fe'; ctx.lineWidth = 3.4;
+    ctx.beginPath(); ctx.moveTo(cx + 13, cy + 18); ctx.lineTo(cx + 27, cy - 20); ctx.stroke();
+    ctx.fillStyle = '#e0f2fe';
+    ctx.beginPath(); ctx.moveTo(cx + 27, cy - 27); ctx.lineTo(cx + 22, cy - 16); ctx.lineTo(cx + 31, cy - 15); ctx.closePath(); ctx.fill();
+  } else if (kind === 'archer') { // sonar antenna + ping arcs
+    ctx.strokeStyle = '#dcfce7'; ctx.lineWidth = 2.6;
+    ctx.beginPath(); ctx.moveTo(cx, cy - 24); ctx.lineTo(cx, cy - 36); ctx.stroke();
+    ctx.fillStyle = '#dcfce7'; ctx.beginPath(); ctx.arc(cx, cy - 38, 3.4, 0, 7); ctx.fill();
+    ctx.strokeStyle = 'rgba(220,252,231,.8)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(cx, cy - 38, 8, -0.9, 0.9); ctx.stroke();
+    ctx.beginPath(); ctx.arc(cx, cy - 38, 13, -0.9, 0.9); ctx.stroke();
+  } else if (kind === 'pyre') { // lantern flame
+    ctx.fillStyle = '#ffedd5';
+    ctx.beginPath(); ctx.moveTo(cx, cy - 42);
+    ctx.quadraticCurveTo(cx + 8, cy - 30, cx + 4, cy - 22);
+    ctx.quadraticCurveTo(cx, cy - 18, cx - 4, cy - 22);
+    ctx.quadraticCurveTo(cx - 8, cy - 30, cx, cy - 42); ctx.fill();
+    ctx.fillStyle = '#f97316'; ctx.beginPath(); ctx.arc(cx, cy - 26, 3.6, 0, 7); ctx.fill();
+  } else if (kind === 'medic') { // white cross satchel
+    ctx.fillStyle = '#ffffff'; rr(cx + 12, cy + 2, 15, 15, 3); ctx.fill();
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(cx + 17.5, cy + 4.5, 4, 10); ctx.fillRect(cx + 14.5, cy + 7.5, 10, 4);
+  } else if (kind === 'husk') { // noise spikes
+    ctx.fillStyle = '#cbd5e1';
+    for (const dx of [-11, 0, 11]) {
+      ctx.beginPath(); ctx.moveTo(cx + dx - 4, cy - 20); ctx.lineTo(cx + dx, cy - 34);
+      ctx.lineTo(cx + dx + 4, cy - 20); ctx.closePath(); ctx.fill();
+    }
+  } else if (kind === 'stinger') { // scorpion tail
+    ctx.strokeStyle = '#e9d5ff'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(cx + 15, cy + 14);
+    ctx.quadraticCurveTo(cx + 32, cy + 6, cx + 28, cy - 14); ctx.stroke();
+    ctx.fillStyle = '#e9d5ff';
+    ctx.beginPath(); ctx.moveTo(cx + 28, cy - 24); ctx.lineTo(cx + 22, cy - 12); ctx.lineTo(cx + 33, cy - 11); ctx.closePath(); ctx.fill();
+  } else if (kind === 'brute') { // pressure horns
+    ctx.strokeStyle = '#fecaca'; ctx.lineWidth = 4.4;
+    ctx.beginPath(); ctx.moveTo(cx - 13, cy - 18); ctx.quadraticCurveTo(cx - 26, cy - 26, cx - 24, cy - 38); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx + 13, cy - 18); ctx.quadraticCurveTo(cx + 26, cy - 26, cx + 24, cy - 38); ctx.stroke();
+  } else if (kind === 'spitter') { // acid sac
+    ctx.fillStyle = '#bbf7d0'; ctx.beginPath(); ctx.arc(cx + 17, cy - 4, 8, 0, 7); ctx.fill();
+    ctx.fillStyle = '#16a34a'; ctx.beginPath(); ctx.arc(cx + 15, cy - 7, 3, 0, 7); ctx.fill();
+  } else if (kind === 'hexer') { // siren crown
+    ctx.fillStyle = '#fbcfe8';
+    ctx.beginPath(); ctx.moveTo(cx - 13, cy - 22); ctx.lineTo(cx - 13, cy - 34); ctx.lineTo(cx - 6, cy - 26);
+    ctx.lineTo(cx, cy - 38); ctx.lineTo(cx + 6, cy - 26); ctx.lineTo(cx + 13, cy - 34); ctx.lineTo(cx + 13, cy - 22);
+    ctx.closePath(); ctx.fill();
+  }
   text(k.glyph, cx, cy + 10, 17, 'rgba(255,255,255,.95)', 'center', 800);
 }
 const unitSprites = new Map();
@@ -901,13 +862,13 @@ function unitSprite(u) {
     const main = ctx;
     try {
       const c = document.createElement('canvas');
-      c.width = Math.max(1, Math.round(80 * scale));
-      c.height = Math.max(1, Math.round(66 * scale));
+      c.width = Math.max(1, Math.round(96 * scale));
+      c.height = Math.max(1, Math.round(88 * scale));
       const g = c.getContext('2d');
       if (!g) return null;
       ctx = g;
       ctx.setTransform(scale, 0, 0, scale, 0, 0);
-      paintUnitBody(u.kind, u.side, flash, 40, 32);
+      paintUnitBody(u.kind, u.side, flash, 48, 44);
       ctx = main;
       s = { cv: c, scale };
       unitSprites.set(key, s);
@@ -924,7 +885,7 @@ function drawUnit(u, t) {
   // lineCap, both restored by hand below.
   if (done) ctx.globalAlpha = 0.55;
   const sprite = unitSprite(u);
-  if (sprite) ctx.drawImage(sprite, cx - 40, cy - 32, 80, 66);
+  if (sprite) ctx.drawImage(sprite, cx - 48, cy - 44, 96, 88);
   else paintUnitBody(u.kind, u.side, u.flash > 0, cx, cy);
   if (u.side !== 'hero') {
     ctx.strokeStyle = k.dark; ctx.lineWidth = 3; ctx.lineCap = 'round';
