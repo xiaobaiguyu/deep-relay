@@ -362,7 +362,17 @@ function useSkill(u, tx, ty) {
   }
   afterAction(u);
 }
+let skillTilesMemo = { u: null, x: -1, y: -1, tiles: null };
 function skillTiles(u) {
+  // Pure function of the unit's kind and tile; memoised because the skill
+  // overlay asks for it every frame. Callers only read the array.
+  if (skillTilesMemo.u === u && skillTilesMemo.x === u.x && skillTilesMemo.y === u.y)
+    return skillTilesMemo.tiles;
+  const tiles = skillTilesCompute(u);
+  skillTilesMemo = { u, x: u.x, y: u.y, tiles };
+  return tiles;
+}
+function skillTilesCompute(u) {
   const out = [];
   if (u.kind === 'warden') return [[u.x, u.y]];
   if (u.kind === 'lancer') {
@@ -597,14 +607,25 @@ function endTurn() {
 }
 
 // ---------- rendering ----------
-function rr(x, y, w, h, r) {
-  ctx.beginPath();
+function rrPath(x, y, w, h, r) {
   ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
   ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
 }
+function rr(x, y, w, h, r) {
+  ctx.beginPath();
+  rrPath(x, y, w, h, r);
+}
 function text(s, x, y, size, color, align = 'left', weight = 600) {
-  ctx.fillStyle = color; ctx.font = weight + ' ' + size + 'px system-ui, sans-serif';
-  ctx.textAlign = align; ctx.textBaseline = 'middle'; ctx.fillText(s, x, y);
+  ctx.fillStyle = color;
+  // Font/align/baseline are only ever set here and nothing save/restores
+  // the context, so cache them on the context object itself (layer/sprite
+  // contexts each carry their own) and skip the re-parse when unchanged.
+  // Reading ctx.font back instead was measurably slower than setting it.
+  const font = weight + ' ' + size + 'px system-ui, sans-serif';
+  if (ctx.__font !== font) { ctx.__font = font; ctx.font = font; }
+  if (ctx.__align !== align) { ctx.__align = align; ctx.textAlign = align; }
+  if (ctx.__baseline !== 'middle') { ctx.__baseline = 'middle'; ctx.textBaseline = 'middle'; }
+  ctx.fillText(s, x, y);
 }
 const TILE_COLORS = {
   '.': ['#173a4d', '#12303f'], 'f': ['#14532d', '#0f4023'], 'h': ['#3d4a63', '#303c52'],
@@ -706,73 +727,102 @@ function drawTileStatic(x, y) {
   } else return;                             // animated tiles: border drawn live, on top
   tileBorder(px, py);
 }
-// Animated half of a tile, drawn live over the board layer each frame with
-// the original time formulas. Same-style strands/waves share one path.
-function drawTileAnim(x, y, t) {
-  const ch = tileAt(x, y);
-  if (ch === '.' || ch === 'h' || ch === 'r') return;
-  const px = BX + x * TILE, py = BY + y * TILE, s = tileSeed(x, y);
-  if (ch === 'f') {                          // kelp forest
-    ctx.strokeStyle = '#2f9e5f'; ctx.lineWidth = 3; ctx.lineCap = 'round';
-    ctx.beginPath();
+// Animated halves of the tiles, drawn live over the board layer each frame
+// with the original time formulas. Kelp strands, trench waves, kelp dots and
+// tile borders each share one path across the whole board (animation stays
+// inside its own tile, so pass order vs neighbours cannot change pixels;
+// borders still land on top of their own tile's animation).
+function drawTileAnims(t) {
+  const grid = MAPS[G.map].grid;
+  // kelp forest strands
+  ctx.strokeStyle = '#2f9e5f'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+  ctx.beginPath();
+  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
+    if (grid[y][x] !== 'f') continue;
+    const px = BX + x * TILE, py = BY + y * TILE, s = tileSeed(x, y);
     for (let i = 0; i < 4; i++) {
       const kx = px + 12 + i * 13 + s * 5;
       ctx.moveTo(kx, py + 56);
       ctx.quadraticCurveTo(kx + Math.sin(t * 1.6 + i + x) * 6, py + 34, kx + Math.sin(t * 2 + i * 2) * 8, py + 12 + (i % 2) * 8);
     }
-    ctx.stroke();
-    ctx.fillStyle = '#7ee2a8'; ctx.beginPath(); ctx.arc(px + 46, py + 16, 3, 0, 7); ctx.fill();
-  } else if (ch === '~') {                   // trench current
-    ctx.strokeStyle = 'rgba(87,199,227,.5)'; ctx.lineWidth = 2.5; ctx.lineCap = 'round';
-    ctx.beginPath();
+  }
+  ctx.stroke();
+  ctx.fillStyle = '#7ee2a8';
+  ctx.beginPath();
+  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
+    if (grid[y][x] !== 'f') continue;
+    const px = BX + x * TILE + 46, py = BY + y * TILE + 16;
+    ctx.moveTo(px + 3, py); ctx.arc(px, py, 3, 0, 7);
+  }
+  ctx.fill();
+  // trench current
+  ctx.strokeStyle = 'rgba(87,199,227,.5)'; ctx.lineWidth = 2.5; ctx.lineCap = 'round';
+  ctx.beginPath();
+  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
+    if (grid[y][x] !== '~') continue;
+    const px = BX + x * TILE, py = BY + y * TILE;
     for (let i = 0; i < 3; i++) {
       const wy = py + 16 + i * 16, off = Math.sin(t * 2.2 + x + i * 2) * 5;
       ctx.moveTo(px + 10 + off, wy);
       ctx.quadraticCurveTo(px + 32, wy - 7, px + 54 - off, wy);
     }
-    ctx.stroke();
-  } else if (ch === 'e') {                   // thermal vent
-    const flick = 0.75 + Math.sin(t * 9 + x * 3 + y) * 0.25;
-    const sprite = ventSprite(flick);
-    if (sprite) ctx.drawImage(sprite, px, py, TILE, TILE);
-    else {
-      const rg = ctx.createRadialGradient(px + 32, py + 38, 2, px + 32, py + 38, 30);
-      rg.addColorStop(0, 'rgba(255,190,80,' + (0.95 * flick) + ')');
-      rg.addColorStop(0.5, 'rgba(255,110,50,.55)'); rg.addColorStop(1, 'rgba(255,80,40,0)');
-      ctx.fillStyle = rg; ctx.fillRect(px, py, TILE, TILE);
-    }
-    ctx.fillStyle = '#2b1a12';
-    ctx.beginPath(); ctx.moveTo(px + 18, py + 56); ctx.lineTo(px + 32, py + 30); ctx.lineTo(px + 46, py + 56); ctx.closePath(); ctx.fill();
-    ctx.fillStyle = '#ffb347'; ctx.beginPath(); ctx.arc(px + 32, py + 34, 4.5 * flick, 0, 7); ctx.fill();
-  } else if (ch === 's') {                   // sonar beacon / shrine
-    const pulse = (t * 0.7 + s) % 1;
-    ctx.strokeStyle = 'rgba(94,234,212,' + (0.7 * (1 - pulse)) + ')'; ctx.lineWidth = 2.5;
-    ctx.beginPath(); ctx.arc(px + 32, py + 32, 8 + pulse * 24, 0, 7); ctx.stroke();
-    ctx.fillStyle = '#0b3b3f'; rr(px + 24, py + 22, 16, 26, 3); ctx.fill();
-    ctx.fillStyle = '#5eead4'; ctx.beginPath(); ctx.arc(px + 32, py + 20, 6 + Math.sin(t * 4) * 1.2, 0, 7); ctx.fill();
-    ctx.fillStyle = '#ccfbf1'; ctx.beginPath(); ctx.arc(px + 32, py + 20, 2.6, 0, 7); ctx.fill();
   }
-  tileBorder(px, py);
+  ctx.stroke();
+  // thermal vents + sonar beacon (per-tile flicker/pulse)
+  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
+    const ch = grid[y][x];
+    if (ch !== 'e' && ch !== 's') continue;
+    const px = BX + x * TILE, py = BY + y * TILE, s = tileSeed(x, y);
+    if (ch === 'e') {
+      const flick = 0.75 + Math.sin(t * 9 + x * 3 + y) * 0.25;
+      const sprite = ventSprite(flick);
+      if (sprite) ctx.drawImage(sprite, px, py, TILE, TILE);
+      else {
+        const rg = ctx.createRadialGradient(px + 32, py + 38, 2, px + 32, py + 38, 30);
+        rg.addColorStop(0, 'rgba(255,190,80,' + (0.95 * flick) + ')');
+        rg.addColorStop(0.5, 'rgba(255,110,50,.55)'); rg.addColorStop(1, 'rgba(255,80,40,0)');
+        ctx.fillStyle = rg; ctx.fillRect(px, py, TILE, TILE);
+      }
+      ctx.fillStyle = '#2b1a12';
+      ctx.beginPath(); ctx.moveTo(px + 18, py + 56); ctx.lineTo(px + 32, py + 30); ctx.lineTo(px + 46, py + 56); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#ffb347'; ctx.beginPath(); ctx.arc(px + 32, py + 34, 4.5 * flick, 0, 7); ctx.fill();
+    } else {
+      const pulse = (t * 0.7 + s) % 1;
+      ctx.strokeStyle = 'rgba(94,234,212,' + (0.7 * (1 - pulse)) + ')'; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.arc(px + 32, py + 32, 8 + pulse * 24, 0, 7); ctx.stroke();
+      ctx.fillStyle = '#0b3b3f'; rr(px + 24, py + 22, 16, 26, 3); ctx.fill();
+      ctx.fillStyle = '#5eead4'; ctx.beginPath(); ctx.arc(px + 32, py + 20, 6 + Math.sin(t * 4) * 1.2, 0, 7); ctx.fill();
+      ctx.fillStyle = '#ccfbf1'; ctx.beginPath(); ctx.arc(px + 32, py + 20, 2.6, 0, 7); ctx.fill();
+    }
+  }
+  // borders of the animated tiles, one stroke
+  ctx.strokeStyle = 'rgba(148,197,255,.16)'; ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
+    const ch = grid[y][x];
+    if (ch === '.' || ch === 'h' || ch === 'r') continue;
+    ctx.rect(BX + x * TILE + 0.5, BY + y * TILE + 0.5, TILE - 1, TILE - 1);
+  }
+  ctx.stroke();
 }
 function paintBoardStatic() {
   ctx.fillStyle = 'rgba(3,16,28,.75)'; rr(BX - 10, BY - 10, COLS * TILE + 20, ROWS * TILE + 20, 16); ctx.fill();
   ctx.strokeStyle = 'rgba(94,234,212,.4)'; ctx.lineWidth = 2; rr(BX - 10, BY - 10, COLS * TILE + 20, ROWS * TILE + 20, 16); ctx.stroke();
   for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) drawTileStatic(x, y);
 }
-function drawUnit(u, t) {
-  const k = KINDS[u.kind];
-  const cx = BX + u.px * TILE + TILE / 2, cy = BY + u.py * TILE + TILE / 2 + Math.sin(t * 2.4 + u.bob) * 2.2;
-  const done = u.side === 'hero' && u.moved && u.acted;
-  ctx.save();
-  if (done) ctx.globalAlpha = 0.55;
-  // base ring: teal heroes, coral foes
+// Static half of a unit (shadow, ring, body, helmet/eye, lamp, glyph):
+// identical for every unit of a kind+side except the hit-flash variant, so
+// it is rasterised once per variant into a sprite and blitted at the bob
+// position. Animated foe arms, status icons, level/prime/defend marks,
+// guard ring and the HP bar stay live in drawUnit below.
+function paintUnitBody(kind, side, flash, cx, cy) {
+  const k = KINDS[kind];
   ctx.fillStyle = 'rgba(0,0,0,.4)';
   ctx.beginPath(); ctx.ellipse(cx, cy + 24, 21, 7, 0, 0, 7); ctx.fill();
-  ctx.strokeStyle = u.side === 'hero' ? '#2dd4bf' : '#fb7185'; ctx.lineWidth = 3;
+  ctx.strokeStyle = side === 'hero' ? '#2dd4bf' : '#fb7185'; ctx.lineWidth = 3;
   ctx.beginPath(); ctx.ellipse(cx, cy + 24, 21, 7, 0, 0, 7); ctx.stroke();
-  // body: rounded suit / husk shell
   const bg = ctx.createLinearGradient(cx, cy - 26, cx, cy + 24);
-  bg.addColorStop(0, u.flash > 0 ? '#ffffff' : k.color); bg.addColorStop(1, k.dark);
+  bg.addColorStop(0, flash ? '#ffffff' : k.color); bg.addColorStop(1, k.dark);
   ctx.fillStyle = bg;
   ctx.beginPath();
   ctx.moveTo(cx - 17, cy + 22);
@@ -782,13 +832,11 @@ function drawUnit(u, t) {
   ctx.quadraticCurveTo(cx, cy + 27, cx - 17, cy + 22);
   ctx.fill();
   ctx.strokeStyle = 'rgba(0,0,0,.45)'; ctx.lineWidth = 2; ctx.stroke();
-  // helmet / eye
-  if (u.side === 'hero') {
+  if (side === 'hero') {
     ctx.fillStyle = '#0e2a3a'; ctx.beginPath(); ctx.arc(cx, cy - 12, 10.5, 0, 7); ctx.fill();
     ctx.fillStyle = '#a5f3fc'; ctx.beginPath(); ctx.arc(cx, cy - 12, 8, 0, 7); ctx.fill();
     ctx.fillStyle = '#164e63'; ctx.beginPath(); ctx.arc(cx - 2.6, cy - 12, 2.1, 0, 7); ctx.arc(cx + 2.6, cy - 12, 2.1, 0, 7); ctx.fill();
     ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.beginPath(); ctx.arc(cx - 3.4, cy - 16.4, 2.2, 0, 7); ctx.fill();
-    // lamp beam
     ctx.fillStyle = 'rgba(254,240,138,.20)';
     ctx.beginPath(); ctx.moveTo(cx + 8, cy - 16); ctx.lineTo(cx + 34, cy - 26); ctx.lineTo(cx + 34, cy - 2); ctx.closePath(); ctx.fill();
     ctx.fillStyle = '#fef08a'; ctx.beginPath(); ctx.arc(cx + 9, cy - 16, 3, 0, 7); ctx.fill();
@@ -796,14 +844,51 @@ function drawUnit(u, t) {
     ctx.fillStyle = '#1a0f1e'; ctx.beginPath(); ctx.arc(cx, cy - 11, 10, 0, 7); ctx.fill();
     ctx.fillStyle = '#fb7185';
     ctx.beginPath(); ctx.arc(cx - 3.6, cy - 12, 2.6, 0, 7); ctx.arc(cx + 3.6, cy - 12, 2.6, 0, 7); ctx.fill();
+  }
+  text(k.glyph, cx, cy + 10, 17, 'rgba(255,255,255,.95)', 'center', 800);
+}
+const unitSprites = new Map();
+function unitSprite(u) {
+  const flash = u.flash > 0;
+  const key = u.kind + '|' + u.side + '|' + (flash ? 1 : 0);
+  let s = unitSprites.get(key);
+  if (!s || s.scale !== scale) {
+    const main = ctx;
+    try {
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(80 * scale));
+      c.height = Math.max(1, Math.round(66 * scale));
+      const g = c.getContext('2d');
+      if (!g) return null;
+      ctx = g;
+      ctx.setTransform(scale, 0, 0, scale, 0, 0);
+      paintUnitBody(u.kind, u.side, flash, 40, 32);
+      ctx = main;
+      s = { cv: c, scale };
+      unitSprites.set(key, s);
+    } catch (e) { ctx = main; return null; }
+  }
+  return s.cv;
+}
+function drawUnit(u, t) {
+  const k = KINDS[u.kind];
+  const cx = BX + u.px * TILE + TILE / 2, cy = BY + u.py * TILE + TILE / 2 + Math.sin(t * 2.4 + u.bob) * 2.2;
+  const done = u.side === 'hero' && u.moved && u.acted;
+  // No save/restore (12x/frame and measurably slow here): the only state
+  // this function changes beyond explicit style sets is globalAlpha and
+  // lineCap, both restored by hand below.
+  if (done) ctx.globalAlpha = 0.55;
+  const sprite = unitSprite(u);
+  if (sprite) ctx.drawImage(sprite, cx - 40, cy - 32, 80, 66);
+  else paintUnitBody(u.kind, u.side, u.flash > 0, cx, cy);
+  if (u.side !== 'hero') {
     ctx.strokeStyle = k.dark; ctx.lineWidth = 3; ctx.lineCap = 'round';
     for (const sgn of [-1, 1]) {
       ctx.beginPath(); ctx.moveTo(cx + sgn * 15, cy + 4);
       ctx.quadraticCurveTo(cx + sgn * 26, cy + 10 + Math.sin(t * 3 + u.bob) * 4, cx + sgn * 24, cy + 20); ctx.stroke();
     }
+    ctx.lineCap = 'butt';
   }
-  // role glyph + level
-  text(k.glyph, cx, cy + 10, 17, 'rgba(255,255,255,.95)', 'center', 800);
   if (u.side === 'hero' && u.level > 1) text('Lv' + u.level, cx + 17, cy - 24, 11, '#fde68a', 'center', 800);
   if (u.prime) text('★ PRIME' + (u.enraged ? '!' : ''), cx, cy - 36, 12, '#fda4af', 'center', 900);
   if (u.defend > 0) text('⛨', cx - 20, cy - 22, 15, '#5eead4', 'center', 900);
@@ -815,7 +900,7 @@ function drawUnit(u, t) {
   });
   if (u.guard > 0) { ctx.strokeStyle = '#f2b04a'; ctx.lineWidth = 2.5;
     ctx.beginPath(); ctx.arc(cx, cy - 2, 27, 0, 7); ctx.stroke(); }
-  ctx.restore();
+  if (done) ctx.globalAlpha = 1;
   // hp bar
   const w = 46, pct = clamp(u.hp / u.maxHp, 0, 1);
   ctx.fillStyle = 'rgba(2,10,18,.8)'; rr(cx - w / 2, cy + 27, w, 8, 4); ctx.fill();
@@ -931,6 +1016,58 @@ function panelSig() {
   if (G.sel) s += '|s' + [G.sel.hp, G.sel.level, G.sel.x, G.sel.y, G.sel.guard].join(',');
   return s + '|' + G.log.join('\n');
 }
+// ---------- intent / danger cache (draw-only; gameplay untouched) ----------
+// intentOf() runs a reachable() BFS plus forecast() per foe, and the danger
+// zone another BFS plus an 88-tile scan per foe — yet both only change when
+// the fight state changes. Cache both results under a signature of every
+// field they read: map/terrain, difficulty, focus identity, and per unit
+// kind/side/position/HP/level/cooldown/guard/defend/dead/enraged/prime and
+// all five status timers (reachable reads positions+side+dead+slow/enraged;
+// forecast reads the rest). Pixel positions (px/py), flash and bob are
+// animation-only and deliberately excluded, so the cache survives the
+// units' glide/bob animation but never a real state change.
+function stateSig() {
+  let s = G.map + '|' + DIFF + '|' + (G.focus ? G.units.indexOf(G.focus) : -1);
+  for (const u of G.units) {
+    s += '|' + u.kind + u.side[0] + u.x + ',' + u.y + ',' + u.hp + ',' + u.level + ','
+      + u.cd + ',' + u.guard + ',' + u.defend + (u.dead ? 'd' : '') + (u.enraged ? 'e' : '')
+      + (u.prime ? 'p' : '') + u.status.burn + '.' + u.status.acid + '.' + u.status.hex
+      + '.' + u.status.slow + '.' + u.status.mark;
+  }
+  return s;
+}
+let intentCache = { key: null, list: null };
+function intentList(sig) {
+  if (intentCache.key !== sig) {
+    const list = [];
+    for (const f of foes()) {
+      const intent = intentOf(f);
+      if (!intent) continue;
+      if (intent.dmg === null && dist(f, intent.target) > 6) continue;
+      list.push({ f, target: intent.target, dmg: intent.dmg });
+    }
+    intentCache = { key: sig, list };
+  }
+  return intentCache.list;
+}
+let reachMemo = { map: null, x: -1, y: -1, tiles: null };
+let dangerCache = { key: null, tiles: null };
+function dangerTiles(sig) {
+  if (dangerCache.key !== sig) {
+    const danger = new Set();
+    for (const f of foes()) {
+      for (const [kk] of reachable(f, f.kind === 'stinger' && f.cd === 0 ? 2 : 0)) {
+        const [x, y] = kk.split(',').map(Number), r = rangeOf(f, x, y);
+        for (let tx = 0; tx < COLS; tx++) for (let ty = 0; ty < ROWS; ty++) {
+          const d = Math.abs(tx - x) + Math.abs(ty - y);
+          if (d >= r.rMin && d <= r.rMax) danger.add(key(tx, ty));
+        }
+      }
+    }
+    dangerCache = { key: sig, tiles: [...danger].map(kk => kk.split(',').map(Number)) };
+  }
+  return dangerCache.tiles;
+}
 function drawTop(t) {
   text('DEEP RELAY', 30, 34, 34, '#f0fbff', 'left', 900);
   text('last shift of the abyssal relay', 238, 38, 16, '#7dd3fc');
@@ -956,21 +1093,33 @@ function drawTop(t) {
 }
 function draw(t) {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.fillStyle = '#04101e'; ctx.fillRect(0, 0, cv.width, cv.height);
+  // Letterbox margins only: the backdrop layer covers the whole logical
+  // frame, so a full-canvas fill underneath it is pure overdraw.
+  ctx.fillStyle = '#04101e';
+  if (G.shake > 0) ctx.fillRect(0, 0, cv.width, cv.height); // shake shifts the frame off its margins
+  else {
+    if (ox > 0) { ctx.fillRect(0, 0, ox, cv.height); ctx.fillRect(cv.width - ox, 0, ox, cv.height); }
+    if (oy > 0) { ctx.fillRect(0, 0, cv.width, oy); ctx.fillRect(0, cv.height - oy, cv.width, oy); }
+  }
   const shx = G.shake > 0 ? (rnd() - 0.5) * G.shake : 0, shy = G.shake > 0 ? (rnd() - 0.5) * G.shake : 0;
   ctx.setTransform(scale, 0, 0, scale, ox + shx * scale, oy + shy * scale);
   // abyss backdrop: cached gradient + live god-rays + batched marine snow
+  // (kept as separate layers in the original order: the board frame is
+  // translucent, so rays/snow under it tint the frame margin)
   const paintBg = () => {
     const bg = ctx.createLinearGradient(0, 0, 0, H);
     bg.addColorStop(0, '#0a2e47'); bg.addColorStop(0.55, '#062036'); bg.addColorStop(1, '#030d18');
     ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
   };
   if (!paintLayer(layer('bg', 0, 0, W, H), 'bg', paintBg)) paintBg();
+  // god-rays: five same-style quads as subpaths of one path, one fill
   ctx.fillStyle = 'rgba(125,211,252,.05)';
+  ctx.beginPath();
   for (let i = 0; i < 5; i++) {
     const rx = 120 + i * 260 + Math.sin(t * 0.3 + i) * 30;
-    ctx.beginPath(); ctx.moveTo(rx, 0); ctx.lineTo(rx + 90, 0); ctx.lineTo(rx + 190, H); ctx.lineTo(rx + 40, H); ctx.closePath(); ctx.fill();
+    ctx.moveTo(rx, 0); ctx.lineTo(rx + 90, 0); ctx.lineTo(rx + 190, H); ctx.lineTo(rx + 40, H); ctx.closePath();
   }
+  ctx.fill();
   // marine snow: 70 same-style motes as subpaths of one path, one fill
   ctx.fillStyle = 'rgba(224,242,254,.5)';
   ctx.beginPath();
@@ -983,73 +1132,77 @@ function draw(t) {
   // board: static layer (frame + tile bases + static decor) + live animation
   if (!paintLayer(layer('board', BX - 10, BY - 10, COLS * TILE + 20, ROWS * TILE + 20),
       'map' + G.map, paintBoardStatic)) paintBoardStatic();
-  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) drawTileAnim(x, y, t);
-  // move range
+  drawTileAnims(t);
+  // move range: all tiles share one fill path and one stroke path
+  // (tiles never overlap, so batched translucent fills composite identically)
   if (G.sel && G.phase === 'player' && !G.skillMode) {
-    for (const [kk, c] of G.reach) {
-      const [x, y] = kk.split(',').map(Number);
-      if (x === G.sel.x && y === G.sel.y) continue;
-      ctx.fillStyle = 'rgba(56,189,248,.34)';
-      rr(BX + x * TILE + 3, BY + y * TILE + 3, TILE - 6, TILE - 6, 9); ctx.fill();
-      ctx.strokeStyle = 'rgba(125,211,252,.75)'; ctx.lineWidth = 1.6;
-      rr(BX + x * TILE + 3, BY + y * TILE + 3, TILE - 6, TILE - 6, 9); ctx.stroke();
-      text(String(c), BX + x * TILE + 13, BY + y * TILE + 13, 12, 'rgba(224,242,254,.9)', 'center', 800);
+    // Parsed tile list memoised on the reach Map's identity (select()
+    // replaces the Map whenever reach is recomputed) + the sel tile.
+    if (reachMemo.map !== G.reach || reachMemo.x !== G.sel.x || reachMemo.y !== G.sel.y) {
+      const tiles = [];
+      for (const [kk, c] of G.reach) {
+        const [x, y] = kk.split(',').map(Number);
+        if (x !== G.sel.x || y !== G.sel.y) tiles.push([x, y, c]);
+      }
+      reachMemo = { map: G.reach, x: G.sel.x, y: G.sel.y, tiles };
     }
+    const tiles = reachMemo.tiles;
+    ctx.beginPath();
+    for (const [x, y] of tiles)
+      rrPath(BX + x * TILE + 3, BY + y * TILE + 3, TILE - 6, TILE - 6, 9);
+    ctx.fillStyle = 'rgba(56,189,248,.34)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(125,211,252,.75)'; ctx.lineWidth = 1.6; ctx.stroke();
+    for (const [x, y, c] of tiles)
+      text(String(c), BX + x * TILE + 13, BY + y * TILE + 13, 12, 'rgba(224,242,254,.9)', 'center', 800);
   }
   if (G.skillMode && G.sel) {
-    for (const [x, y] of skillTiles(G.sel)) {
-      ctx.fillStyle = 'rgba(250,204,21,.30)';
-      rr(BX + x * TILE + 3, BY + y * TILE + 3, TILE - 6, TILE - 6, 9); ctx.fill();
-      ctx.strokeStyle = 'rgba(253,224,71,.85)'; ctx.lineWidth = 1.6;
-      rr(BX + x * TILE + 3, BY + y * TILE + 3, TILE - 6, TILE - 6, 9); ctx.stroke();
-    }
+    ctx.beginPath();
+    for (const [x, y] of skillTiles(G.sel))
+      rrPath(BX + x * TILE + 3, BY + y * TILE + 3, TILE - 6, TILE - 6, 9);
+    ctx.fillStyle = 'rgba(250,204,21,.30)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(253,224,71,.85)'; ctx.lineWidth = 1.6; ctx.stroke();
   }
   // vent eruption telegraph: vents pulse red the round before they blow
   if (G.round % 3 === 2) {
     const p = 0.45 + Math.sin(t * 7) * 0.3;
+    const vents = [];
+    ctx.beginPath();
     for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
       if (tileAt(x, y) !== 'e') continue;
-      ctx.strokeStyle = 'rgba(248,113,113,' + p + ')'; ctx.lineWidth = 3;
-      rr(BX + x * TILE + 3, BY + y * TILE + 3, TILE - 6, TILE - 6, 9); ctx.stroke();
+      vents.push([x, y]);
+      rrPath(BX + x * TILE + 3, BY + y * TILE + 3, TILE - 6, TILE - 6, 9);
+    }
+    ctx.strokeStyle = 'rgba(248,113,113,' + p + ')'; ctx.lineWidth = 3; ctx.stroke();
+    for (const [x, y] of vents)
       text('⚠', BX + x * TILE + TILE - 13, BY + y * TILE + 14, 15, '#fca5a5', 'center', 900);
-    }
   }
-  // danger zone: every tile a foe could strike next phase
+  // Danger zone + enemy intent: results cached under stateSig() (see above);
+  // only the lines/tiles themselves are drawn per frame.
+  if (G.phase === 'player' && (!G.focus || G.focus.dead)) G.focus = pickFocus();
+  const sig = G.phase === 'player' ? stateSig() : null;
   if (G.danger && G.phase === 'player') {
-    const danger = new Set();
-    for (const f of foes()) {
-      for (const [kk] of reachable(f, f.kind === 'stinger' && f.cd === 0 ? 2 : 0)) {
-        const [x, y] = kk.split(',').map(Number), r = rangeOf(f, x, y);
-        for (let tx = 0; tx < COLS; tx++) for (let ty = 0; ty < ROWS; ty++) {
-          const d = Math.abs(tx - x) + Math.abs(ty - y);
-          if (d >= r.rMin && d <= r.rMax) danger.add(key(tx, ty));
-        }
-      }
-    }
-    ctx.fillStyle = 'rgba(225,29,72,.30)';
-    for (const kk of danger) { const [x, y] = kk.split(',').map(Number);
-      rr(BX + x * TILE + 2, BY + y * TILE + 2, TILE - 4, TILE - 4, 8); ctx.fill(); }
+    ctx.beginPath();
+    for (const [x, y] of dangerTiles(sig))
+      rrPath(BX + x * TILE + 2, BY + y * TILE + 2, TILE - 4, TILE - 4, 8);
+    ctx.fillStyle = 'rgba(225,29,72,.30)'; ctx.fill();
   }
   // enemy intent: exact planned target + damage (solid = can hit, dashed = advancing)
   if (G.phase === 'player') {
-    if (!G.focus || G.focus.dead) G.focus = pickFocus();
-    ctx.save(); ctx.lineWidth = 1.8;
-    for (const f of foes()) {
-      const intent = intentOf(f);
-      if (!intent) continue;
-      const canHit = intent.dmg !== null;
-      if (!canHit && dist(f, intent.target) > 6) continue;
+    const intents = intentList(sig);
+    ctx.lineWidth = 1.8;
+    for (const it of intents) {
+      const canHit = it.dmg !== null;
       ctx.setLineDash(canHit ? [] : [5, 7]);
       ctx.strokeStyle = canHit ? 'rgba(251,113,133,.75)' : 'rgba(251,113,133,.35)';
-      ctx.beginPath(); ctx.moveTo(tileCX(f.x), tileCY(f.y) - 6);
-      ctx.lineTo(tileCX(intent.target.x), tileCY(intent.target.y) - 6); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(tileCX(it.f.x), tileCY(it.f.y) - 6);
+      ctx.lineTo(tileCX(it.target.x), tileCY(it.target.y) - 6); ctx.stroke();
       if (canHit) {
-        const mx = (tileCX(f.x) + tileCX(intent.target.x)) / 2, my = (tileCY(f.y) + tileCY(intent.target.y)) / 2 - 14;
+        const mx = (tileCX(it.f.x) + tileCX(it.target.x)) / 2, my = (tileCY(it.f.y) + tileCY(it.target.y)) / 2 - 14;
         ctx.fillStyle = 'rgba(80,7,36,.9)'; ctx.beginPath(); ctx.arc(mx, my, 12, 0, 7); ctx.fill();
-        text('-' + intent.dmg, mx, my + 1, 12.5, '#fecdd3', 'center', 900);
+        text('-' + it.dmg, mx, my + 1, 12.5, '#fecdd3', 'center', 900);
       }
     }
-    ctx.restore();
+    ctx.setLineDash([]);
     if (G.focus && !G.focus.dead) {
       ctx.strokeStyle = 'rgba(253,224,71,.9)'; ctx.lineWidth = 2.2; ctx.setLineDash([4, 4]);
       ctx.beginPath(); ctx.arc(tileCX(G.focus.x), tileCY(G.focus.y) - 4, 34, 0, 7); ctx.stroke(); ctx.setLineDash([]);
@@ -1079,11 +1232,24 @@ function draw(t) {
     ctx.beginPath(); ctx.moveTo(px - (s.x2 - s.x1) * 0.07, py - (s.y2 - s.y1) * 0.07 + 6); ctx.lineTo(px, py); ctx.stroke();
     ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(px, py, 3.4, 0, 7); ctx.fill();
   }
-  for (const p of G.particles) {
-    ctx.globalAlpha = clamp(1 - p.t / p.life, 0, 1);
-    ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 7); ctx.fill();
+  // particles batched by colour + alpha bucket (alpha quantised to 1/16,
+  // a <0.03 step); overlapping same-bucket motes composite in one fill
+  if (G.particles.length) {
+    const buckets = new Map();
+    for (const p of G.particles) {
+      const a = Math.round(clamp(1 - p.t / p.life, 0, 1) * 16);
+      const k = p.color + '|' + a;
+      if (!buckets.has(k)) buckets.set(k, { color: p.color, a: a / 16, pts: [] });
+      buckets.get(k).pts.push(p);
+    }
+    for (const b of buckets.values()) {
+      ctx.globalAlpha = b.a; ctx.fillStyle = b.color;
+      ctx.beginPath();
+      for (const p of b.pts) { ctx.moveTo(p.x + p.r, p.y); ctx.arc(p.x, p.y, p.r, 0, 7); }
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
   }
-  ctx.globalAlpha = 1;
   for (const f of G.floats) {
     ctx.globalAlpha = clamp(1.4 - f.t, 0, 1);
     text(f.text, f.x, f.y - f.t * 42, 21, f.color, 'center', 900);
@@ -1203,10 +1369,12 @@ function frame(now) {
     u.py += (u.y - u.py) * Math.min(1, dt * 9);
     if (u.flash > 0) u.flash -= dt;
   }
-  G.particles = G.particles.filter(p => (p.t += dt) < p.life);
-  for (const p of G.particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 190 * dt; }
-  G.floats = G.floats.filter(f => (f.t += dt) < 1.35);
-  G.shots = G.shots.filter(s => (s.t += dt * 3.2) < 1);
+  if (G.particles.length) {
+    G.particles = G.particles.filter(p => (p.t += dt) < p.life);
+    for (const p of G.particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 190 * dt; }
+  }
+  if (G.floats.length) G.floats = G.floats.filter(f => (f.t += dt) < 1.35);
+  if (G.shots.length) G.shots = G.shots.filter(s => (s.t += dt * 3.2) < 1);
   if (G.banner) G.banner.t += dt;
   if (G.shake > 0) G.shake = Math.max(0, G.shake - dt * 26);
   draw(t);
