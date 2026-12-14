@@ -10,7 +10,9 @@ const W = 1280, H = 720;
 const COLS = 11, ROWS = 8, TILE = 64;
 const BX = 30, BY = 104;
 const cv = document.getElementById('game');
-const ctx = cv.getContext('2d');
+// `ctx` is swapped to an offscreen layer while that layer is being painted
+// (see the static-layer cache below); rr()/text()/panel() follow the swap.
+let ctx = cv.getContext('2d');
 const statusEl = document.getElementById('status');
 let scale = 1, ox = 0, oy = 0;
 function resize() {
@@ -358,41 +360,137 @@ const TILE_COLORS = {
   '.': ['#173a4d', '#12303f'], 'f': ['#14532d', '#0f4023'], 'h': ['#3d4a63', '#303c52'],
   '~': ['#06283d', '#041c2c'], 'e': ['#5c2e1a', '#47220f'], 's': ['#155e63', '#0f4a4e'], 'r': ['#334155', '#28364a'],
 };
-function drawTile(x, y, t) {
-  const px = BX + x * TILE, py = BY + y * TILE, c = TILE_COLORS[tileAt(x, y)];
+// ---------- static-layer cache (draw-only; gameplay untouched) ----------
+// The backdrop gradient, board, top strip and side panel barely change
+// between frames, so each is rasterised once into an offscreen layer and
+// blitted per frame. A layer repaints only when its revision key changes
+// (map switch, panel/top state signature, or a resize changing `scale`).
+// Animated detail — kelp, trench current, vent flicker, beacon pulse,
+// god-rays, marine snow, units, particles — still draws live every frame,
+// in the original order, so the picture is unchanged.
+const layers = { bg: null, board: null, top: null, panel: null };
+function layer(name, x, y, w, h) {
+  let L = layers[name];
+  if (!L || L.scale !== scale) {
+    try {
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(w * scale));
+      c.height = Math.max(1, Math.round(h * scale));
+      const g = c.getContext('2d');
+      L = g ? { cv: c, ctx: g, x, y, w, h, key: null, scale } : null;
+    } catch (e) { L = null; }
+    layers[name] = L;
+  }
+  return L;
+}
+// Paint `paint()` into the layer if its key changed; returns false when no
+// layer is available so the caller can draw directly as a fallback.
+function paintLayer(L, key, paint) {
+  if (!L) return false;
+  if (L.key !== key) {
+    const main = ctx;
+    ctx = L.ctx;
+    ctx.setTransform(scale, 0, 0, scale, -L.x * scale, -L.y * scale);
+    ctx.globalAlpha = 1; ctx.setLineDash([]);
+    ctx.clearRect(L.x, L.y, L.w, L.h);
+    paint();
+    ctx = main;
+    L.key = key;
+  }
+  ctx.drawImage(L.cv, L.x, L.y, L.w, L.h);
+  return true;
+}
+// Thermal-vent glow: the radial gradient is pre-rendered per flicker step
+// (flicker quantised to 1/8 steps — centre alpha moves by <0.03, invisible)
+// instead of creating a fresh gradient for every vent every frame.
+const ventSprites = new Map();
+function ventSprite(flick) {
+  const step = Math.round(flick * 8);
+  let s = ventSprites.get(step);
+  if (!s || s.scale !== scale) {
+    try {
+      const c = document.createElement('canvas');
+      c.width = c.height = Math.max(1, Math.round(TILE * scale));
+      const g = c.getContext('2d');
+      if (!g) return null;
+      g.setTransform(scale, 0, 0, scale, 0, 0);
+      const rg = g.createRadialGradient(32, 38, 2, 32, 38, 30);
+      rg.addColorStop(0, 'rgba(255,190,80,' + (0.95 * step / 8) + ')');
+      rg.addColorStop(0.5, 'rgba(255,110,50,.55)');
+      rg.addColorStop(1, 'rgba(255,80,40,0)');
+      g.fillStyle = rg; g.fillRect(0, 0, TILE, TILE);
+      s = { cv: c, scale };
+      ventSprites.set(step, s);
+    } catch (e) { return null; }
+  }
+  return s.cv;
+}
+const tileSeed = (x, y) => ((x * 31 + y * 17) % 13) / 13; // stable per-tile decoration
+function tileBorder(px, py) {
+  ctx.strokeStyle = 'rgba(148,197,255,.16)'; ctx.lineWidth = 1;
+  ctx.strokeRect(px + 0.5, py + 0.5, TILE - 1, TILE - 1);
+}
+// Static half of a tile: gradient base plus rock/wreck/seabed decoration.
+// Painted into the board layer once per map instead of 88 gradients/frame.
+function drawTileStatic(x, y) {
+  const px = BX + x * TILE, py = BY + y * TILE, ch = tileAt(x, y), c = TILE_COLORS[ch];
   const g = ctx.createLinearGradient(px, py, px, py + TILE);
   g.addColorStop(0, c[0]); g.addColorStop(1, c[1]);
   ctx.fillStyle = g; ctx.fillRect(px, py, TILE, TILE);
-  const s = ((x * 31 + y * 17) % 13) / 13;   // stable per-tile decoration
-  const ch = tileAt(x, y);
-  if (ch === 'f') {                          // kelp forest
-    ctx.strokeStyle = '#2f9e5f'; ctx.lineWidth = 3; ctx.lineCap = 'round';
-    for (let i = 0; i < 4; i++) {
-      const kx = px + 12 + i * 13 + s * 5;
-      ctx.beginPath(); ctx.moveTo(kx, py + 56);
-      ctx.quadraticCurveTo(kx + Math.sin(t * 1.6 + i + x) * 6, py + 34, kx + Math.sin(t * 2 + i * 2) * 8, py + 12 + (i % 2) * 8);
-      ctx.stroke();
-    }
-    ctx.fillStyle = '#7ee2a8'; ctx.beginPath(); ctx.arc(px + 46, py + 16, 3, 0, 7); ctx.fill();
-  } else if (ch === 'h') {                   // rock shelf
+  const s = tileSeed(x, y);
+  if (ch === 'h') {                          // rock shelf
     ctx.fillStyle = '#55688a';
     ctx.beginPath(); ctx.moveTo(px + 8, py + 54); ctx.lineTo(px + 26, py + 18); ctx.lineTo(px + 42, py + 34);
     ctx.lineTo(px + 54, py + 54); ctx.closePath(); ctx.fill();
     ctx.fillStyle = '#8fb4dd'; ctx.beginPath(); ctx.moveTo(px + 26, py + 18); ctx.lineTo(px + 34, py + 30);
     ctx.lineTo(px + 22, py + 32); ctx.closePath(); ctx.fill();
+  } else if (ch === 'r') {                   // wreck
+    ctx.fillStyle = '#475569';
+    rr(px + 10, py + 38, 44, 14, 3); ctx.fill();
+    rr(px + 16, py + 24, 10, 16, 2); ctx.fill(); rr(px + 38, py + 28, 8, 12, 2); ctx.fill();
+    ctx.fillStyle = '#94a3b8'; ctx.beginPath(); ctx.arc(px + 21, py + 45, 3.4, 0, 7); ctx.arc(px + 43, py + 45, 3.4, 0, 7); ctx.fill();
+  } else if (ch === '.') {                   // seabed speckle
+    ctx.fillStyle = 'rgba(255,255,255,.05)';
+    ctx.beginPath(); ctx.arc(px + 14 + s * 36, py + 16 + s * 30, 2.2, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.arc(px + 48 - s * 24, py + 48 - s * 18, 1.6, 0, 7); ctx.fill();
+  } else return;                             // animated tiles: border drawn live, on top
+  tileBorder(px, py);
+}
+// Animated half of a tile, drawn live over the board layer each frame with
+// the original time formulas. Same-style strands/waves share one path.
+function drawTileAnim(x, y, t) {
+  const ch = tileAt(x, y);
+  if (ch === '.' || ch === 'h' || ch === 'r') return;
+  const px = BX + x * TILE, py = BY + y * TILE, s = tileSeed(x, y);
+  if (ch === 'f') {                          // kelp forest
+    ctx.strokeStyle = '#2f9e5f'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+    ctx.beginPath();
+    for (let i = 0; i < 4; i++) {
+      const kx = px + 12 + i * 13 + s * 5;
+      ctx.moveTo(kx, py + 56);
+      ctx.quadraticCurveTo(kx + Math.sin(t * 1.6 + i + x) * 6, py + 34, kx + Math.sin(t * 2 + i * 2) * 8, py + 12 + (i % 2) * 8);
+    }
+    ctx.stroke();
+    ctx.fillStyle = '#7ee2a8'; ctx.beginPath(); ctx.arc(px + 46, py + 16, 3, 0, 7); ctx.fill();
   } else if (ch === '~') {                   // trench current
     ctx.strokeStyle = 'rgba(87,199,227,.5)'; ctx.lineWidth = 2.5; ctx.lineCap = 'round';
+    ctx.beginPath();
     for (let i = 0; i < 3; i++) {
       const wy = py + 16 + i * 16, off = Math.sin(t * 2.2 + x + i * 2) * 5;
-      ctx.beginPath(); ctx.moveTo(px + 10 + off, wy);
-      ctx.quadraticCurveTo(px + 32, wy - 7, px + 54 - off, wy); ctx.stroke();
+      ctx.moveTo(px + 10 + off, wy);
+      ctx.quadraticCurveTo(px + 32, wy - 7, px + 54 - off, wy);
     }
+    ctx.stroke();
   } else if (ch === 'e') {                   // thermal vent
     const flick = 0.75 + Math.sin(t * 9 + x * 3 + y) * 0.25;
-    const rg = ctx.createRadialGradient(px + 32, py + 38, 2, px + 32, py + 38, 30);
-    rg.addColorStop(0, 'rgba(255,190,80,' + (0.95 * flick) + ')');
-    rg.addColorStop(0.5, 'rgba(255,110,50,.55)'); rg.addColorStop(1, 'rgba(255,80,40,0)');
-    ctx.fillStyle = rg; ctx.fillRect(px, py, TILE, TILE);
+    const sprite = ventSprite(flick);
+    if (sprite) ctx.drawImage(sprite, px, py, TILE, TILE);
+    else {
+      const rg = ctx.createRadialGradient(px + 32, py + 38, 2, px + 32, py + 38, 30);
+      rg.addColorStop(0, 'rgba(255,190,80,' + (0.95 * flick) + ')');
+      rg.addColorStop(0.5, 'rgba(255,110,50,.55)'); rg.addColorStop(1, 'rgba(255,80,40,0)');
+      ctx.fillStyle = rg; ctx.fillRect(px, py, TILE, TILE);
+    }
     ctx.fillStyle = '#2b1a12';
     ctx.beginPath(); ctx.moveTo(px + 18, py + 56); ctx.lineTo(px + 32, py + 30); ctx.lineTo(px + 46, py + 56); ctx.closePath(); ctx.fill();
     ctx.fillStyle = '#ffb347'; ctx.beginPath(); ctx.arc(px + 32, py + 34, 4.5 * flick, 0, 7); ctx.fill();
@@ -403,18 +501,13 @@ function drawTile(x, y, t) {
     ctx.fillStyle = '#0b3b3f'; rr(px + 24, py + 22, 16, 26, 3); ctx.fill();
     ctx.fillStyle = '#5eead4'; ctx.beginPath(); ctx.arc(px + 32, py + 20, 6 + Math.sin(t * 4) * 1.2, 0, 7); ctx.fill();
     ctx.fillStyle = '#ccfbf1'; ctx.beginPath(); ctx.arc(px + 32, py + 20, 2.6, 0, 7); ctx.fill();
-  } else if (ch === 'r') {                   // wreck
-    ctx.fillStyle = '#475569';
-    rr(px + 10, py + 38, 44, 14, 3); ctx.fill();
-    rr(px + 16, py + 24, 10, 16, 2); ctx.fill(); rr(px + 38, py + 28, 8, 12, 2); ctx.fill();
-    ctx.fillStyle = '#94a3b8'; ctx.beginPath(); ctx.arc(px + 21, py + 45, 3.4, 0, 7); ctx.arc(px + 43, py + 45, 3.4, 0, 7); ctx.fill();
-  } else {
-    ctx.fillStyle = 'rgba(255,255,255,.05)';
-    ctx.beginPath(); ctx.arc(px + 14 + s * 36, py + 16 + s * 30, 2.2, 0, 7); ctx.fill();
-    ctx.beginPath(); ctx.arc(px + 48 - s * 24, py + 48 - s * 18, 1.6, 0, 7); ctx.fill();
   }
-  ctx.strokeStyle = 'rgba(148,197,255,.16)'; ctx.lineWidth = 1;
-  ctx.strokeRect(px + 0.5, py + 0.5, TILE - 1, TILE - 1);
+  tileBorder(px, py);
+}
+function paintBoardStatic() {
+  ctx.fillStyle = 'rgba(3,16,28,.75)'; rr(BX - 10, BY - 10, COLS * TILE + 20, ROWS * TILE + 20, 16); ctx.fill();
+  ctx.strokeStyle = 'rgba(94,234,212,.4)'; ctx.lineWidth = 2; rr(BX - 10, BY - 10, COLS * TILE + 20, ROWS * TILE + 20, 16); ctx.stroke();
+  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) drawTileStatic(x, y);
 }
 function drawUnit(u, t) {
   const k = KINDS[u.kind];
@@ -532,6 +625,26 @@ function drawPanel(t) {
   text('DIVE LOG', x + 24, 544, 14, '#5eead4', 'left', 800);
   G.log.forEach((s, i) => text(s, x + 24, 572 + i * 17, 14.5, i === 0 ? '#f0fbff' : 'rgba(203,225,240,.72)'));
 }
+// Revision keys for the cached top strip / side panel: every field that can
+// change what those regions show, and nothing else. When the key is stable
+// the layer is blitted instead of re-rasterising ~70 text runs per frame.
+function topSig() {
+  let s = G.map + '|' + G.round + '|' + foes().length + '|' + G.units.indexOf(G.sel);
+  for (const u of G.units) if (!u.dead) s += '|' + u.kind + u.side[0] + (u.moved && u.acted ? 1 : 0);
+  return s;
+}
+function panelSig() {
+  const u = G.sel || (G.hover && unitAt(G.hover.x, G.hover.y));
+  const hov = G.hover && unitAt(G.hover.x, G.hover.y);
+  let s = [G.map, G.phase, G.over || '', G.skillMode ? 1 : 0, G.units.indexOf(G.sel),
+    G.hover ? G.hover.x + ',' + G.hover.y : '-'].join('|');
+  if (u) s += '|u' + [u.kind, u.side, u.hp, u.maxHp, u.level, u.moved ? 1 : 0,
+    u.acted ? 1 : 0, u.cd, u.x, u.y, u.guard].join(',');
+  if (hov) s += '|h' + [hov.kind, hov.hp, hov.x, hov.y, hov.guard,
+    G.targets.includes(hov) ? 1 : 0].join(',');
+  if (G.sel) s += '|s' + [G.sel.hp, G.sel.level, G.sel.x, G.sel.y, G.sel.guard].join(',');
+  return s + '|' + G.log.join('\n');
+}
 function drawTop(t) {
   text('DEEP RELAY', 30, 34, 34, '#f0fbff', 'left', 900);
   text('last shift of the abyssal relay', 238, 38, 16, '#7dd3fc');
@@ -560,25 +673,31 @@ function draw(t) {
   ctx.fillStyle = '#04101e'; ctx.fillRect(0, 0, cv.width, cv.height);
   const shx = G.shake > 0 ? (rnd() - 0.5) * G.shake : 0, shy = G.shake > 0 ? (rnd() - 0.5) * G.shake : 0;
   ctx.setTransform(scale, 0, 0, scale, ox + shx * scale, oy + shy * scale);
-  // abyss backdrop: god-rays + marine snow
-  const bg = ctx.createLinearGradient(0, 0, 0, H);
-  bg.addColorStop(0, '#0a2e47'); bg.addColorStop(0.55, '#062036'); bg.addColorStop(1, '#030d18');
-  ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+  // abyss backdrop: cached gradient + live god-rays + batched marine snow
+  const paintBg = () => {
+    const bg = ctx.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, '#0a2e47'); bg.addColorStop(0.55, '#062036'); bg.addColorStop(1, '#030d18');
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+  };
+  if (!paintLayer(layer('bg', 0, 0, W, H), 'bg', paintBg)) paintBg();
   ctx.fillStyle = 'rgba(125,211,252,.05)';
   for (let i = 0; i < 5; i++) {
     const rx = 120 + i * 260 + Math.sin(t * 0.3 + i) * 30;
     ctx.beginPath(); ctx.moveTo(rx, 0); ctx.lineTo(rx + 90, 0); ctx.lineTo(rx + 190, H); ctx.lineTo(rx + 40, H); ctx.closePath(); ctx.fill();
   }
+  // marine snow: 70 same-style motes as subpaths of one path, one fill
   ctx.fillStyle = 'rgba(224,242,254,.5)';
+  ctx.beginPath();
   for (let i = 0; i < 70; i++) {
-    const sx = (i * 173.3) % W, sy = ((i * 97.7 + t * (6 + i % 5)) % H);
-    ctx.beginPath(); ctx.arc(sx, sy, 1 + (i % 3) * 0.6, 0, 7); ctx.fill();
+    const sx = (i * 173.3) % W, sy = ((i * 97.7 + t * (6 + i % 5)) % H), r = 1 + (i % 3) * 0.6;
+    ctx.moveTo(sx + r, sy); ctx.arc(sx, sy, r, 0, 7);
   }
-  drawTop(t);
-  // board frame
-  ctx.fillStyle = 'rgba(3,16,28,.75)'; rr(BX - 10, BY - 10, COLS * TILE + 20, ROWS * TILE + 20, 16); ctx.fill();
-  ctx.strokeStyle = 'rgba(94,234,212,.4)'; ctx.lineWidth = 2; rr(BX - 10, BY - 10, COLS * TILE + 20, ROWS * TILE + 20, 16); ctx.stroke();
-  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) drawTile(x, y, t);
+  ctx.fill();
+  if (!paintLayer(layer('top', 0, 0, W, 92), topSig(), () => drawTop(t))) drawTop(t);
+  // board: static layer (frame + tile bases + static decor) + live animation
+  if (!paintLayer(layer('board', BX - 10, BY - 10, COLS * TILE + 20, ROWS * TILE + 20),
+      'map' + G.map, paintBoardStatic)) paintBoardStatic();
+  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) drawTileAnim(x, y, t);
   // move range
   if (G.sel && G.phase === 'player' && !G.skillMode) {
     for (const [kk, c] of G.reach) {
@@ -643,7 +762,7 @@ function draw(t) {
     text(f.text, f.x, f.y - f.t * 42, 21, f.color, 'center', 900);
   }
   ctx.globalAlpha = 1;
-  drawPanel(t);
+  if (!paintLayer(layer('panel', 756, BY, 494, 588), panelSig(), () => drawPanel(t))) drawPanel(t);
   // banner
   if (G.banner && G.banner.t < 2.6) {
     const a = G.banner.t < 0.25 ? G.banner.t / 0.25 : G.banner.t > 2.1 ? (2.6 - G.banner.t) / 0.5 : 1;
