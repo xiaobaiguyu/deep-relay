@@ -1,10 +1,14 @@
 // Deep Relay — an original turn-based tactics game.
 // Five divers keep the abyssal relay lit against the noise-born.
-// Grid movement with terrain costs, attack ranges with forecasts and counters,
-// per-unit skills on cooldown, enemy AI that hunts the wounded, three maps,
-// a turn-order ribbon, battle log, particles, projectiles and synthesized sound.
+// Clash triangle, flanking and support bonuses, status effects (burn, acid,
+// hex, slow, mark), enemy skills and focus-fire AI, terrain that fights back
+// (kelp concealment, rock-shelf range, telegraphed vent eruptions, beacon
+// charging), three maps with three objectives (rout / charge / behead the
+// Prime), reinforcements, danger-zone overlay, defend, undo, exact enemy
+// intent with damage, difficulty and an S/A/B dive rating.
 // Mouse: click a unit, click a blue tile to move, click a red enemy to strike.
-// Keys: arrows move the cursor, Enter selects, Tab cycles units, Space ends turn.
+// Keys: arrows+Enter, Tab next unit, Q skill, W wait/defend, U undo move,
+// D danger zone, N difficulty, Space ends turn.
 
 const W = 1280, H = 720;
 const COLS = 11, ROWS = 8, TILE = 64;
@@ -38,67 +42,105 @@ const TERRAIN = {
   'r': { name: 'Wreck', cost: 1, def: 2 },
 };
 
+// `strong` = clash advantage: +4 damage against those kinds (shown in forecast).
+// Foe `skill` = enemy AI ability on cooldown (shockwave / hex / acid / dash / swarm).
 const KINDS = {
-  warden: { name: 'Rigger', glyph: 'R', hp: 42, move: 4, rMin: 1, rMax: 1, atk: 14, def: 4, spd: 5,
+  warden: { name: 'Rigger', glyph: 'R', hp: 42, move: 4, rMin: 1, rMax: 1, atk: 14, def: 4, spd: 5, strong: ['stinger', 'husk'],
     skill: 'Bulkhead', skillText: 'Adjacent allies gain +3 DEF until next round.', color: '#f2b04a', dark: '#8a5a1d' },
-  lancer: { name: 'Cutter', glyph: 'C', hp: 34, move: 5, rMin: 1, rMax: 2, atk: 13, def: 2, spd: 8,
+  lancer: { name: 'Cutter', glyph: 'C', hp: 34, move: 5, rMin: 1, rMax: 2, atk: 13, def: 2, spd: 8, strong: ['spitter', 'hexer'],
     skill: 'Cutting Line', skillText: 'Strike every enemy in a straight line of 3.', color: '#57c7e3', dark: '#1f6d86' },
-  archer: { name: 'Sonar', glyph: 'S', hp: 27, move: 4, rMin: 2, rMax: 4, atk: 12, def: 1, spd: 7,
-    skill: 'Sonar Pulse', skillText: 'Pulse a tile and its neighbours.', color: '#8fe388', dark: '#3c7a35' },
-  pyre:   { name: 'Lantern', glyph: 'L', hp: 25, move: 3, rMin: 2, rMax: 3, atk: 15, def: 1, spd: 6,
-    skill: 'Flare Nova', skillText: 'Flare-blast enemies within 2 tiles of the target.', color: '#ff7a59', dark: '#96351f' },
-  medic:  { name: 'Medic', glyph: 'M', hp: 30, move: 4, rMin: 1, rMax: 1, atk: 9, def: 2, spd: 6,
-    skill: 'Mend', skillText: 'Heal an ally within 3 tiles for 14 HP.', color: '#f6e7c8', dark: '#9a7c46' },
-  husk:   { name: 'Noise Husk', glyph: 'h', hp: 22, move: 4, rMin: 1, rMax: 1, atk: 8, def: 1, spd: 4, color: '#9aa3b8', dark: '#454c5e' },
-  stinger:{ name: 'Stinger', glyph: 's', hp: 17, move: 6, rMin: 1, rMax: 1, atk: 9, def: 0, spd: 9, color: '#c792ea', dark: '#5e3a86' },
-  brute:  { name: 'Pressure Brute', glyph: 'B', hp: 40, move: 3, rMin: 1, rMax: 1, atk: 12, def: 3, spd: 3, color: '#e05a4e', dark: '#7c271e' },
-  spitter:{ name: 'Spitter', glyph: 'x', hp: 19, move: 4, rMin: 2, rMax: 3, atk: 8, def: 1, spd: 5, color: '#7fd08a', dark: '#35663d' },
-  hexer:  { name: 'Siren', glyph: 'X', hp: 21, move: 4, rMin: 2, rMax: 3, atk: 10, def: 1, spd: 6, color: '#e36fb0', dark: '#7c2c58' },
+  archer: { name: 'Sonar', glyph: 'S', hp: 30, move: 4, rMin: 2, rMax: 4, atk: 12, def: 1, spd: 7, strong: ['stinger', 'hexer'],
+    skill: 'Sonar Pulse', skillText: 'Pulse a tile and its neighbours; slows what it hits.', color: '#8fe388', dark: '#3c7a35' },
+  pyre:   { name: 'Lantern', glyph: 'L', hp: 28, move: 3, rMin: 2, rMax: 3, atk: 15, def: 1, spd: 6, strong: ['brute', 'husk'],
+    skill: 'Flare Nova', skillText: 'Flare-blast enemies within 2 tiles; sets them burning.', color: '#ff7a59', dark: '#96351f' },
+  medic:  { name: 'Medic', glyph: 'M', hp: 33, move: 4, rMin: 1, rMax: 1, atk: 9, def: 2, spd: 6, strong: ['husk'],
+    skill: 'Mend', skillText: 'Heal an ally within 3 tiles for 14 HP and cleanse status.', color: '#f6e7c8', dark: '#9a7c46' },
+  husk:   { name: 'Noise Husk', glyph: 'h', hp: 22, move: 4, rMin: 1, rMax: 1, atk: 8, def: 1, spd: 4, strong: ['medic'], skill: 'Swarm',
+    skillText: '+2 ATK when another noise-born stands beside its target.', color: '#9aa3b8', dark: '#454c5e' },
+  stinger:{ name: 'Stinger', glyph: 's', hp: 17, move: 6, rMin: 1, rMax: 1, atk: 9, def: 0, spd: 9, strong: ['archer', 'pyre'], skill: 'Dash',
+    skillText: 'Dashes 2 extra tiles when it cannot reach a diver.', color: '#c792ea', dark: '#5e3a86' },
+  brute:  { name: 'Pressure Brute', glyph: 'B', hp: 40, move: 3, rMin: 1, rMax: 1, atk: 12, def: 3, spd: 3, strong: ['warden'], skill: 'Shockwave',
+    skillText: 'Slams adjacent divers for 5 and shoves them back.', color: '#e05a4e', dark: '#7c271e' },
+  spitter:{ name: 'Spitter', glyph: 'x', hp: 19, move: 4, rMin: 2, rMax: 3, atk: 8, def: 1, spd: 5, strong: ['warden', 'medic'], skill: 'Acid',
+    skillText: 'Its spit melts armour: -2 DEF for 2 rounds.', color: '#7fd08a', dark: '#35663d' },
+  hexer:  { name: 'Siren', glyph: 'X', hp: 21, move: 4, rMin: 2, rMax: 3, atk: 10, def: 1, spd: 6, strong: ['pyre', 'lancer'], skill: 'Hex',
+    skillText: 'Hexes the strongest diver in range: -3 ATK for 2 rounds.', color: '#e36fb0', dark: '#7c2c58' },
+};
+const STATUS_INFO = {
+  burn: { icon: '♨', color: '#fb923c', text: 'burning 3/round' },
+  acid: { icon: '☣', color: '#a3e635', text: '-2 DEF' },
+  hex: { icon: '✧', color: '#f472b6', text: '-3 ATK' },
+  slow: { icon: '◌', color: '#7dd3fc', text: '-2 MOVE' },
+  mark: { icon: '◎', color: '#fde68a', text: '+2 damage taken' },
 };
 const HERO_NAMES = { warden: 'Bram', lancer: 'Sera', archer: 'Tilo', pyre: 'Maren', medic: 'Odile' };
 
+// objective: rout = silence every noise-born; charge = end 3 player phases
+// with a diver on the sonar beacon (or rout); behead = down the Prime.
+// events: telegraphed reinforcements arriving at the start of that round.
 const MAPS = [
-  { title: 'I · The Broken Relay', goal: 'Silence the noise-born. Hold the beacon.',
+  { title: 'I · The Broken Relay', goal: 'Silence the noise-born. Hold the beacon.', objective: 'rout',
     grid: ['..f....f...', '.f..~~...r.', '....~~..f..', '.h..~~..e..',
            '..r.s...h..', '.f..~~...f.', '....~~..r..', '..e....f...'],
     heroes: [['warden', 1, 3], ['lancer', 1, 4], ['archer', 0, 2], ['pyre', 0, 5], ['medic', 1, 6]],
-    foes: [['husk', 8, 2], ['husk', 9, 4], ['stinger', 8, 5], ['spitter', 10, 3], ['brute', 9, 1], ['husk', 7, 6]] },
-  { title: 'II · Kelp Hollow', goal: 'The vents burn friend and foe alike.',
+    foes: [['husk', 8, 2], ['husk', 9, 4], ['stinger', 8, 5], ['spitter', 10, 3], ['brute', 9, 1], ['husk', 7, 6]],
+    events: [] },
+  { title: 'II · Kelp Hollow', goal: 'Charge the beacon: end 3 turns on it — or silence them all.', objective: 'charge', chargeNeed: 3,
     grid: ['.ff...e..f.', 'f...r...ff.', '..e..ff....', '.r.f....e.r',
            '....s..f...', 'e..f....r..', '.ff..e...f.', '..r...ff.e.'],
     heroes: [['warden', 1, 4], ['lancer', 2, 3], ['archer', 0, 6], ['pyre', 1, 2], ['medic', 0, 4]],
-    foes: [['stinger', 8, 1], ['husk', 9, 3], ['hexer', 10, 2], ['brute', 8, 5], ['spitter', 10, 6], ['stinger', 7, 6], ['husk', 9, 0]] },
-  { title: 'III · The Last Relay', goal: 'Break the Pressure Brutes. End the noise.',
+    foes: [['stinger', 8, 1], ['husk', 9, 3], ['hexer', 10, 2], ['brute', 8, 5], ['spitter', 10, 6], ['stinger', 7, 6], ['husk', 9, 0]],
+    events: [{ round: 4, warn: 'Something fast is circling the kelp…', foes: [['stinger', 10, 0], ['stinger', 10, 7]] }] },
+  { title: 'III · The Last Relay', goal: 'Behead the Pressure Prime. The rest will scatter.', objective: 'behead',
     grid: ['..r..h..r..', '.f...~~..f.', '....h~~....', '.e..r.s..e.',
            '..f....f...', '.h..~~...h.', '....~~..r..', '..r..e..f..'],
     heroes: [['warden', 2, 4], ['lancer', 1, 3], ['archer', 0, 2], ['pyre', 1, 6], ['medic', 0, 5]],
     foes: [['brute', 9, 2], ['brute', 9, 5], ['hexer', 10, 4], ['stinger', 8, 0], ['stinger', 8, 7],
-           ['spitter', 10, 1], ['husk', 7, 3], ['husk', 7, 4]] },
+           ['spitter', 10, 1], ['husk', 7, 3], ['husk', 7, 4]],
+    prime: [9, 2],
+    events: [{ round: 4, warn: 'The trench is humming — husks incoming…', foes: [['husk', 10, 0], ['husk', 10, 7]] }] },
 ];
 
 let G = null;
 function makeUnit(kind, side, x, y) {
   const k = KINDS[kind];
   return { kind, side, x, y, px: x, py: y, hp: k.hp, maxHp: k.hp, moved: false, acted: false,
-    cd: 0, guard: 0, name: side === 'hero' ? HERO_NAMES[kind] : k.name,
-    bob: rnd() * 6.28, flash: 0, dead: false, level: 1, xp: 0 };
+    cd: 0, guard: 0, defend: 0, name: side === 'hero' ? HERO_NAMES[kind] : k.name,
+    bob: rnd() * 6.28, flash: 0, dead: false, level: 1, xp: 0, prime: false, enraged: false,
+    summoned: 0, status: { burn: 0, acid: 0, hex: 0, slow: 0, mark: 0 } };
 }
+let DIFF = 0; // 0 normal, 1 hard (foes +2 ATK, +20% HP) — N cycles, restarts map
 function startMap(idx, keepLevels) {
   const m = MAPS[idx];
   const old = keepLevels && G ? Object.fromEntries(G.units.filter(u => u.side === 'hero').map(u => [u.kind, u])) : {};
+  const prevKills = keepLevels && G ? G.totalKills : 0, prevRounds = keepLevels && G ? G.totalRounds : 0;
   G = { map: idx, round: 1, phase: 'player', units: [], sel: null, hover: null, cursor: { x: 1, y: 3 },
     reach: new Map(), targets: [], skillMode: false, log: [], particles: [], floats: [], shots: [],
-    banner: null, shake: 0, over: null, busy: false, kills: 0 };
+    banner: null, shake: 0, over: null, busy: false, kills: 0, totalKills: prevKills, totalRounds: prevRounds,
+    charge: 0, danger: false, undo: null, salvaged: new Set(), warned: new Set(), focus: null };
   for (const [kind, x, y] of m.heroes) {
     const u = makeUnit(kind, 'hero', x, y);
     if (old[kind]) { u.level = old[kind].level; u.xp = old[kind].xp; u.maxHp += (u.level - 1) * 4; u.hp = u.maxHp; }
     G.units.push(u);
   }
-  for (const [kind, x, y] of m.foes) G.units.push(makeUnit(kind, 'foe', x, y));
+  for (const [kind, x, y] of m.foes) {
+    const u = makeUnit(kind, 'foe', x, y);
+    if (DIFF === 1) { u.maxHp = Math.round(u.maxHp * 1.2); u.hp = u.maxHp; }
+    if (m.prime && x === m.prime[0] && y === m.prime[1]) {
+      u.prime = true; u.name = 'Pressure Prime'; u.maxHp = u.hp = DIFF === 1 ? 78 : 65;
+    }
+    G.units.push(u);
+  }
   log(m.title + ' — ' + m.goal);
-  log('Your move. Click a diver.');
+  log(objectiveText());
   banner(m.title, m.goal);
   select(G.units[0]);
+}
+function objectiveText() {
+  const m = MAPS[G.map];
+  if (m.objective === 'charge') return 'Objective: beacon charge ' + G.charge + '/' + m.chargeNeed + ' (end turn on the beacon) or rout.';
+  if (m.objective === 'behead') { const p = G.units.find(u => u.prime); return 'Objective: down the Pressure Prime' + (p && !p.dead ? ' (' + p.hp + ' HP)' : '') + '.'; }
+  return 'Objective: silence all ' + foes().length + ' noise-born.';
 }
 const tileAt = (x, y) => MAPS[G.map].grid[y][x];
 const unitAt = (x, y) => G.units.find(u => !u.dead && u.x === x && u.y === y);
@@ -107,8 +149,14 @@ const foes = () => G.units.filter(u => u.side === 'foe' && !u.dead);
 function log(s) { G.log.unshift(s); G.log = G.log.slice(0, 7); statusEl.textContent = s; }
 function banner(title, sub) { G.banner = { title, sub, t: 0 }; }
 
-function reachable(u) {
-  const k = KINDS[u.kind], best = new Map([[key(u.x, u.y), 0]]), q = [[u.x, u.y, 0]];
+function moveOf(u) { return Math.max(1, KINDS[u.kind].move - (u.status.slow > 0 ? 2 : 0) + (u.enraged ? 1 : 0)); }
+// Rock shelf is high ground: ranged units gain +1 max range standing on it.
+function rangeOf(u, x = u.x, y = u.y) {
+  const k = KINDS[u.kind];
+  return { rMin: k.rMin, rMax: k.rMax + (k.rMax > 1 && tileAt(x, y) === 'h' ? 1 : 0) };
+}
+function reachable(u, bonus = 0) {
+  const k = { move: moveOf(u) + bonus }, best = new Map([[key(u.x, u.y), 0]]), q = [[u.x, u.y, 0]];
   while (q.length) {
     const [x, y, c] = q.shift();
     for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
@@ -124,19 +172,45 @@ function reachable(u) {
   for (const [kk] of [...best]) { const [x, y] = kk.split(',').map(Number); const o = unitAt(x, y); if (o && o !== u) best.delete(kk); }
   return best;
 }
-function defence(u) { return KINDS[u.kind].def + (TERRAIN[tileAt(u.x, u.y)].def || 0) + (u.guard > 0 ? 3 : 0); }
+function defence(u) {
+  return Math.max(0, KINDS[u.kind].def + (TERRAIN[tileAt(u.x, u.y)].def || 0)
+    + (u.guard > 0 ? 3 : 0) + (u.defend > 0 ? 4 : 0) - (u.status.acid > 0 ? 2 : 0));
+}
+// Full damage breakdown so the forecast can explain itself:
+// clash +4, flank +2 (ally opposite), support +1/adjacent ally (cap +2),
+// swarm +2 (husk), mark +2 taken, kelp concealment -3 vs ranged, hex -3 ATK.
 function forecast(att, def) {
   const a = KINDS[att.kind];
   const high = TERRAIN[tileAt(att.x, att.y)].atk || 0;
-  const dmg = Math.max(1, a.atk + high + (att.level - 1) * 2 - defence(def));
-  const d = dist(att, def), dk = KINDS[def.kind];
-  const counter = (def.hp - dmg > 0 && d >= dk.rMin && d <= dk.rMax)
-    ? Math.max(1, Math.round((dk.atk - defence(att)) * 0.6)) : 0;
-  return { dmg, counter, lethal: dmg >= def.hp };
+  const clash = a.strong && a.strong.includes(def.kind) ? 4 : 0;
+  let support = 0, flank = 0;
+  for (const v of G.units) {
+    if (v.dead || v === att || v.side !== att.side) continue;
+    if (dist(v, def) === 1) {
+      support++;
+      if (v.x - def.x === -(att.x - def.x) && v.y - def.y === -(att.y - def.y) && dist(att, def) === 1) flank = 2;
+    }
+  }
+  support = Math.min(2, support);
+  const swarm = att.kind === 'husk' && support > 0 ? 2 : 0;
+  const kelp = a.rMax > 1 && tileAt(def.x, def.y) === 'f' ? 3 : 0;
+  const raw = a.atk + high + (att.level - 1) * 2 + clash + flank + support + swarm
+    + (def.status.mark > 0 ? 2 : 0) - (att.status.hex > 0 ? 3 : 0)
+    + (att.enraged ? 3 : 0) + (att.side === 'foe' && DIFF === 1 ? 2 : 0) - kelp;
+  const dmg = Math.max(1, raw - defence(def));
+  const d = dist(att, def), dr = rangeOf(def);
+  const counter = (def.hp - dmg > 0 && d >= dr.rMin && d <= dr.rMax && def.status.slow === 0)
+    ? Math.max(1, Math.round((KINDS[def.kind].atk - (def.status.hex > 0 ? 3 : 0) - defence(att)) * 0.6)) : 0;
+  return { dmg, counter, lethal: dmg >= def.hp, clash, flank, support, swarm, kelp };
 }
 function targetsFor(u) {
-  const k = KINDS[u.kind];
-  return G.units.filter(v => !v.dead && v.side !== u.side && dist(u, v) >= k.rMin && dist(u, v) <= k.rMax);
+  const r = rangeOf(u);
+  return G.units.filter(v => !v.dead && v.side !== u.side && dist(u, v) >= r.rMin && dist(u, v) <= r.rMax);
+}
+function applyStatus(u, name, rounds) {
+  if (u.dead) return;
+  u.status[name] = Math.max(u.status[name], rounds);
+  floatText(u.x, u.y, STATUS_INFO[name].icon + ' ' + name.toUpperCase(), STATUS_INFO[name].color);
 }
 function select(u) {
   G.sel = u; G.skillMode = false;
@@ -174,12 +248,27 @@ function hurt(u, dmg, src) {
   floatText(u.x, u.y, '-' + dmg, u.side === 'hero' ? '#ff8a7a' : '#ffd166');
   burst(u.x, u.y, u.side === 'hero' ? '#ff8a7a' : '#ffd166', 12);
   beep(u.side === 'hero' ? 160 : 320, 0.09, 'square', 0.035);
+  if (u.prime && !u.dead && u.hp > 0) {
+    const frac = u.hp / u.maxHp;
+    if (!u.enraged && frac <= 0.5) {
+      u.enraged = true; floatText(u.x, u.y, 'ENRAGED +3 ATK', '#fb7185');
+      log('The Pressure Prime enrages! +3 ATK, +1 MOVE.'); G.shake = 7; beep(110, 0.4, 'sawtooth', 0.06);
+    }
+    const stage = frac <= 0.33 ? 2 : frac <= 0.66 ? 1 : 0;
+    if (stage > u.summoned) {
+      u.summoned = stage;
+      const spot = [[u.x - 1, u.y], [u.x, u.y - 1], [u.x, u.y + 1], [u.x + 1, u.y]]
+        .find(([x, y]) => x >= 0 && y >= 0 && x < COLS && y < ROWS && !unitAt(x, y) && tileAt(x, y) !== '~');
+      if (spot) { const h = makeUnit('husk', 'foe', spot[0], spot[1]); G.units.push(h);
+        burst(spot[0], spot[1], '#9aa3b8', 26, 150); log('The Prime sheds a Noise Husk!'); }
+    }
+  }
   if (u.hp <= 0 && !u.dead) {
     u.dead = true; u.hp = 0;
     burst(u.x, u.y, KINDS[u.kind].color, 34, 190);
     floatText(u.x, u.y, 'DOWN', '#ffffff');
     log(u.name + ' is down!');
-    if (src && src.side === 'hero') { G.kills++; gainXp(src, 40); }
+    if (src && src.side === 'hero') { G.kills++; G.totalKills++; gainXp(src, 40); }
     if (G.sel === u) G.sel = null;
   }
 }
@@ -196,8 +285,28 @@ function heal(u, n) {
 
 // ---------- actions ----------
 function moveUnit(u, x, y) {
+  if (u.side === 'hero' && !u.acted) G.undo = { u, x: u.x, y: u.y };
   u.x = x; u.y = y; u.moved = true; beep(440, 0.05, 'sine', 0.025);
   burst(x, y, '#57c7e3', 6, 60);
+  // Wreck salvage: first diver to end a move on each wreck strips it for supplies.
+  if (u.side === 'hero' && tileAt(x, y) === 'r' && !G.salvaged.has(key(x, y))) {
+    G.salvaged.add(key(x, y)); heal(u, 6); gainXp(u, 15);
+    log(u.name + ' salvages the wreck: +6 HP, +15 XP.');
+  }
+}
+function undoMove() {
+  const un = G.undo;
+  if (!un || G.phase !== 'player' || un.u.acted || un.u.dead) { log('Nothing to undo.'); return; }
+  un.u.x = un.x; un.u.y = un.y; un.u.moved = false; G.undo = null;
+  log(un.u.name + ' slips back. Move undone.');
+  select(un.u);
+}
+function waitDefend(u) {
+  if (!u || u.side !== 'hero' || G.phase !== 'player' || G.over) return;
+  u.moved = true; u.acted = true; u.defend = 1; G.undo = null;
+  heal(u, 3); floatText(u.x, u.y, 'DEFEND +4', '#5eead4');
+  log(u.name + ' braces in the current: +4 DEF, +3 HP.');
+  afterAction(u);
 }
 function strike(att, def, mult = 1) {
   const f = forecast(att, def);
@@ -205,7 +314,13 @@ function strike(att, def, mult = 1) {
   if (KINDS[att.kind].rMax > 1)
     G.shots.push({ x1: tileCX(att.x), y1: tileCY(att.y) - 10, x2: tileCX(def.x), y2: tileCY(def.y) - 10, t: 0, color: KINDS[att.kind].color });
   hurt(def, dmg, att);
-  log(att.name + ' hits ' + def.name + ' for ' + dmg + (def.dead ? ' — down!' : ' (' + def.hp + ' HP left)'));
+  // On-hit riders: Sonar marks, Spitter acid, Lantern embers.
+  if (!def.dead && att.kind === 'archer') applyStatus(def, 'mark', 2);
+  if (!def.dead && att.kind === 'spitter') applyStatus(def, 'acid', 2);
+  if (!def.dead && att.kind === 'pyre') applyStatus(def, 'burn', 2);
+  log(att.name + ' hits ' + def.name + ' for ' + dmg
+    + (f.clash ? ' [clash +' + f.clash + ']' : '') + (f.flank ? ' [flank +' + f.flank + ']' : '')
+    + (def.dead ? ' — down!' : ' (' + def.hp + ' HP left)'));
   if (!def.dead && mult === 1 && f.counter > 0) {
     hurt(att, f.counter, def);
     log(def.name + ' counters for ' + f.counter + '.');
@@ -231,13 +346,19 @@ function useSkill(u, tx, ty) {
   } else if (u.kind === 'archer' || u.kind === 'pyre') {
     const rad = u.kind === 'pyre' ? 2 : 1;
     for (const v of [...G.units]) {
-      if (!v.dead && v.side !== u.side && Math.abs(v.x - tx) + Math.abs(v.y - ty) <= rad)
+      if (!v.dead && v.side !== u.side && Math.abs(v.x - tx) + Math.abs(v.y - ty) <= rad) {
         hurt(v, Math.max(1, k.atk - 2 - defence(v)), u);
+        if (!v.dead) applyStatus(v, u.kind === 'pyre' ? 'burn' : 'slow', 2);
+      }
     }
     burst(tx, ty, k.color, 40, 220); G.shake = 6; beep(140, 0.25, 'square', 0.05);
   } else if (u.kind === 'medic') {
     const v = unitAt(tx, ty);
-    if (v && v.side === 'hero') heal(v, 14);
+    if (v && v.side === 'hero') {
+      heal(v, 14);
+      for (const s of Object.keys(v.status)) v.status[s] = 0;
+      floatText(v.x, v.y, 'CLEANSED', '#5eead4');
+    }
   }
   afterAction(u);
 }
@@ -261,10 +382,25 @@ function afterAction(u) {
   select(u.moved && u.acted ? nextReady() : u);
 }
 function nextReady() { return heroes().find(h => !h.moved || !h.acted) || null; }
+function diveRating() {
+  const rounds = G.totalRounds + G.round, alive = heroes().length;
+  const score = alive * 20 - rounds + G.totalKills;
+  return { rank: score >= 78 ? 'S' : score >= 62 ? 'A' : score >= 45 ? 'B' : 'C', rounds, alive };
+}
 function checkEnd() {
-  if (foes().length === 0) {
+  const m = MAPS[G.map];
+  const prime = G.units.find(u => u.prime);
+  const won = foes().length === 0
+    || (m.objective === 'charge' && G.charge >= m.chargeNeed)
+    || (m.objective === 'behead' && prime && prime.dead);
+  if (won) {
+    if (prime && prime.dead && foes().length > 0) log('With the Prime down, the noise-born scatter into the dark.');
     if (G.map < MAPS.length - 1) { G.over = 'mapclear'; banner('RELAY HELD', 'The beacon still sings. Click to dive on.'); }
-    else { G.over = 'victory'; banner('THE DEEP GOES QUIET', 'All three relays held in ' + G.round + ' rounds. Click to play again.'); }
+    else {
+      G.over = 'victory'; const r = diveRating();
+      banner('THE DEEP GOES QUIET — RANK ' + r.rank,
+        'Three relays held in ' + r.rounds + ' rounds, ' + r.alive + '/5 divers standing. Click to play again.');
+    }
     beep(784, 0.3); setTimeout(() => beep(1046, 0.4), 160);
     try { localStorage.setItem('ember-banner-cleared', String(G.map + 1)); } catch (e) {}
     return true;
@@ -277,9 +413,39 @@ function checkEnd() {
   return false;
 }
 
-// ---------- enemy AI: hunt the wounded, use cover, focus fire ----------
+// ---------- enemy AI: focus fire, skills, cover, spacing ----------
+// The pack picks one focus diver (lowest effective HP it can plausibly reach)
+// and every attacker gets a score bonus for hitting that diver — real focus
+// fire the player can read from the intent lines and play around.
+function pickFocus() {
+  const hs = heroes();
+  if (!hs.length) return null;
+  return hs.slice().sort((a, b) =>
+    (a.hp + defence(a) * 2) - (b.hp + defence(b) * 2))[0];
+}
+// Exact intent for the overlay: best attack this foe can make next phase,
+// or the diver it will advance on. Returns {target, dmg|null}.
+function intentOf(u) {
+  const reach = reachable(u, u.kind === 'stinger' && u.cd === 0 ? 2 : 0);
+  let best = null;
+  for (const [kk] of reach) {
+    const [x, y] = kk.split(',').map(Number), r = rangeOf(u, x, y);
+    for (const h of heroes()) {
+      const d = Math.abs(x - h.x) + Math.abs(y - h.y);
+      if (d < r.rMin || d > r.rMax) continue;
+      const dmg = forecast({ ...u, x, y }, h).dmg;
+      const score = dmg * 3 + (dmg >= h.hp ? 100 : 0) + (G.focus === h ? 10 : 0);
+      if (!best || score > best.score) best = { target: h, dmg, score };
+    }
+  }
+  if (best) return best;
+  const near = heroes().slice().sort((a, b) => dist(u, a) - dist(u, b))[0];
+  return near ? { target: near, dmg: null } : null;
+}
 function enemyTurn() {
-  G.phase = 'enemy'; G.sel = null; G.reach = new Map(); G.targets = [];
+  G.phase = 'enemy'; G.sel = null; G.reach = new Map(); G.targets = []; G.undo = null;
+  G.focus = pickFocus();
+  if (G.focus) log('The pack fixates on ' + G.focus.name + ' — break line or brace!');
   banner('NOISE-BORN MOVE', 'Round ' + G.round);
   const order = foes().sort((a, b) => KINDS[b.kind].spd - KINDS[a.kind].spd);
   let i = 0;
@@ -295,17 +461,47 @@ function enemyTurn() {
 }
 function actEnemy(u) {
   const k = KINDS[u.kind];
+  // --- skills first ---
+  if (u.kind === 'brute' && u.cd === 0) {
+    const adj = heroes().filter(h => dist(u, h) === 1);
+    if (adj.length >= 2 || (adj.length === 1 && u.hp <= u.maxHp * 0.5)) {
+      u.cd = 3; G.shake = 8; burst(u.x, u.y, '#e05a4e', 40, 240); beep(90, 0.35, 'square', 0.06);
+      log(u.name + ' SHOCKWAVE!');
+      for (const h of adj) {
+        hurt(h, 5, u);
+        const nx = h.x + Math.sign(h.x - u.x), ny = h.y + Math.sign(h.y - u.y);
+        if (!h.dead && nx >= 0 && ny >= 0 && nx < COLS && ny < ROWS && !unitAt(nx, ny) && tileAt(nx, ny) !== '~') {
+          h.x = nx; h.y = ny; floatText(h.x, h.y, 'SHOVED', '#fda4af');
+        }
+      }
+      return;
+    }
+  }
+  if (u.kind === 'hexer' && u.cd === 0) {
+    const r = rangeOf(u);
+    const inRange = heroes().filter(h => dist(u, h) >= r.rMin && dist(u, h) <= r.rMax && h.status.hex === 0);
+    const strongest = inRange.sort((a, b) => KINDS[b.kind].atk - KINDS[a.kind].atk)[0];
+    if (strongest && KINDS[strongest.kind].atk >= 14) {
+      u.cd = 3; applyStatus(strongest, 'hex', 2);
+      burst(strongest.x, strongest.y, '#e36fb0', 24, 130); beep(980, 0.2, 'sine', 0.045);
+      log(u.name + ' hexes ' + strongest.name + ': -3 ATK for 2 rounds.');
+      return;
+    }
+  }
+  // --- best attack tile: damage, kill, focus, wounded, cover, spacing ---
   const reach = reachable(u);
   let best = null;
   for (const [kk] of reach) {
-    const [x, y] = kk.split(',').map(Number);
+    const [x, y] = kk.split(',').map(Number), r = rangeOf(u, x, y);
+    const threat = heroes().filter(h => Math.abs(x - h.x) + Math.abs(y - h.y) <= 1).length;
     for (const h of heroes()) {
       const d = Math.abs(x - h.x) + Math.abs(y - h.y);
-      if (d < k.rMin || d > k.rMax) continue;
-      const probe = { ...u, x, y };
-      const dmg = forecast(probe, h).dmg;
-      const score = dmg * 3 + (dmg >= h.hp ? 100 : 0) + (h.maxHp - h.hp) * 0.7
-        + (TERRAIN[tileAt(x, y)].def || 0) * 4 - (TERRAIN[tileAt(x, y)].burn ? 25 : 0);
+      if (d < r.rMin || d > r.rMax) continue;
+      const f = forecast({ ...u, x, y }, h);
+      let score = f.dmg * 3 + (f.lethal ? 100 : 0) + (h.maxHp - h.hp) * 0.7
+        + (G.focus === h ? 10 : 0) + (TERRAIN[tileAt(x, y)].def || 0) * 4
+        - (TERRAIN[tileAt(x, y)].burn ? 25 : 0) - threat * 6 - f.counter * 1.5;
+      if (k.rMax > 1) score += d * 2; // ranged foes keep their distance
       if (!best || score > best.score) best = { x, y, target: h, score };
     }
   }
@@ -314,35 +510,89 @@ function actEnemy(u) {
     strike(u, best.target);
     return;
   }
-  // no shot: advance toward the nearest hero, preferring cover
+  // --- no shot: stinger dashes, others advance on the focus, preferring cover ---
+  const dashing = u.kind === 'stinger' && u.cd === 0;
+  const reach2 = dashing ? reachable(u, 2) : reach;
+  const goal = G.focus && !G.focus.dead ? G.focus : heroes()[0];
   let dest = { x: u.x, y: u.y }, bestScore = -1e9;
-  for (const [kk] of reach) {
+  for (const [kk] of reach2) {
     const [x, y] = kk.split(',').map(Number);
-    const near = Math.min(...heroes().map(h => Math.abs(x - h.x) + Math.abs(y - h.y)));
-    const s = -near * 10 + (TERRAIN[tileAt(x, y)].def || 0) * 3 - (TERRAIN[tileAt(x, y)].burn ? 30 : 0);
+    const near = goal ? Math.abs(x - goal.x) + Math.abs(y - goal.y) : 0;
+    const threat = heroes().filter(h => Math.abs(x - h.x) + Math.abs(y - h.y) <= 1).length;
+    const s = -near * 10 + (TERRAIN[tileAt(x, y)].def || 0) * 3
+      - (TERRAIN[tileAt(x, y)].burn ? 30 : 0) - (k.rMax > 1 ? threat * 8 : 0);
     if (s > bestScore) { bestScore = s; dest = { x, y }; }
   }
+  const movedFar = Math.abs(dest.x - u.x) + Math.abs(dest.y - u.y) > moveOf(u);
   u.x = dest.x; u.y = dest.y;
-  log(u.name + ' advances.');
+  if (dashing && movedFar) { u.cd = 2; burst(u.x, u.y, '#c792ea', 18, 120); log(u.name + ' dashes through the dark!'); }
+  else log(u.name + ' advances.');
 }
 function newRound() {
-  G.round++; G.phase = 'player';
+  G.round++; G.phase = 'player'; G.focus = pickFocus();
+  // Thermal vents erupt every 3rd round (telegraphed the round before):
+  // 5 damage on the vent, 2 adjacent — friend and foe alike.
+  const erupting = G.round % 3 === 0;
+  if (erupting) {
+    log('The vents ERUPT!');
+    G.shake = 7; beep(70, 0.45, 'square', 0.06);
+    for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++)
+      if (tileAt(x, y) === 'e') burst(x, y, '#fb923c', 30, 230);
+    for (const u of [...G.units]) {
+      if (u.dead) continue;
+      let dmg = 0;
+      for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++)
+        if (tileAt(x, y) === 'e') { const d = Math.abs(x - u.x) + Math.abs(y - u.y); if (d === 0) dmg = Math.max(dmg, 5); else if (d === 1) dmg = Math.max(dmg, 2); }
+      if (dmg) { hurt(u, dmg, null); log(u.name + ' is caught in the eruption (-' + dmg + ')!'); }
+    }
+  }
   for (const u of G.units) {
     if (u.dead) continue;
     u.moved = false; u.acted = false;
     if (u.cd > 0) u.cd--;
     if (u.guard > 0) u.guard--;
+    if (u.defend > 0) u.defend--;
+    if (u.status.burn > 0) { hurt(u, 3, null); log(u.name + ' burns (-3).'); }
+    for (const s of Object.keys(u.status)) if (u.status[s] > 0) u.status[s]--;
+    if (u.dead) continue;
     const t = TERRAIN[tileAt(u.x, u.y)];
-    if (t.burn) { hurt(u, t.burn, null); log(u.name + ' burns on the vent!'); }
+    if (t.burn && !erupting) { hurt(u, t.burn, null); log(u.name + ' burns on the vent!'); }
     if (t.heal && u.hp < u.maxHp) heal(u, t.heal);
   }
+  // Telegraphed reinforcements + warnings.
+  for (const ev of MAPS[G.map].events || []) {
+    if (ev.round === G.round + 1 && !G.warned.has(ev.round)) { G.warned.add(ev.round); log('⚠ ' + ev.warn); }
+    if (ev.round === G.round) {
+      for (const [kind, x, y] of ev.foes) {
+        let spot = [x, y];
+        if (unitAt(x, y)) spot = [[x - 1, y], [x, y - 1], [x, y + 1]].find(([a, b]) =>
+          a >= 0 && b >= 0 && a < COLS && b < ROWS && !unitAt(a, b) && tileAt(a, b) !== '~') || null;
+        if (spot) { const u = makeUnit(kind, 'foe', spot[0], spot[1]);
+          if (DIFF === 1) { u.maxHp = Math.round(u.maxHp * 1.2); u.hp = u.maxHp; }
+          G.units.push(u); burst(spot[0], spot[1], '#fb7185', 28, 170); }
+      }
+      banner('REINFORCEMENTS', 'More noise-born breach the relay!');
+      log('Reinforcements arrive!');
+    }
+  }
+  if (G.round % 3 === 2) log('⚠ Vents glow hotter — eruption next round. Clear the orange tiles!');
   if (checkEnd()) return;
-  banner('ROUND ' + G.round, 'Your move — ' + foes().length + ' noise-born remain.');
+  banner('ROUND ' + G.round, objectiveText());
   select(nextReady());
 }
 function endTurn() {
   if (G.phase !== 'player' || G.over) return;
   beep(330, 0.1);
+  // Beacon charging: a diver holding the sonar beacon at end of phase
+  // banks one charge (the Kelp Hollow objective; elsewhere it mends the crew).
+  const holder = heroes().find(h => tileAt(h.x, h.y) === 's');
+  if (holder) {
+    G.charge++;
+    burst(holder.x, holder.y, '#5eead4', 36, 180); beep(1046, 0.22);
+    log(holder.name + ' holds the beacon — charge ' + G.charge + (MAPS[G.map].chargeNeed ? '/' + MAPS[G.map].chargeNeed : '') + '!');
+    if (MAPS[G.map].objective !== 'charge') heroes().forEach(h => heal(h, 2));
+    if (checkEnd()) return;
+  }
   enemyTurn();
 }
 
@@ -555,6 +805,14 @@ function drawUnit(u, t) {
   // role glyph + level
   text(k.glyph, cx, cy + 10, 17, 'rgba(255,255,255,.95)', 'center', 800);
   if (u.side === 'hero' && u.level > 1) text('Lv' + u.level, cx + 17, cy - 24, 11, '#fde68a', 'center', 800);
+  if (u.prime) text('★ PRIME' + (u.enraged ? '!' : ''), cx, cy - 36, 12, '#fda4af', 'center', 900);
+  if (u.defend > 0) text('⛨', cx - 20, cy - 22, 15, '#5eead4', 'center', 900);
+  const sts = Object.keys(u.status).filter(s => u.status[s] > 0);
+  sts.forEach((s, i) => {
+    ctx.fillStyle = 'rgba(2,10,18,.85)';
+    ctx.beginPath(); ctx.arc(cx - 22 + i * 15, cy - 34, 7.5, 0, 7); ctx.fill();
+    text(STATUS_INFO[s].icon, cx - 22 + i * 15, cy - 33, 11, STATUS_INFO[s].color, 'center', 900);
+  });
   if (u.guard > 0) { ctx.strokeStyle = '#f2b04a'; ctx.lineWidth = 2.5;
     ctx.beginPath(); ctx.arc(cx, cy - 2, 27, 0, 7); ctx.stroke(); }
   ctx.restore();
@@ -569,7 +827,8 @@ function panel(x, y, w, h, fill = 'rgba(8,25,40,.88)') {
   ctx.fillStyle = fill; rr(x, y, w, h, 14); ctx.fill();
   ctx.strokeStyle = 'rgba(94,234,212,.35)'; ctx.lineWidth = 1.5; rr(x, y, w, h, 14); ctx.stroke();
 }
-const BTN = { skill: { x: 770, y: 452, w: 238, h: 52 }, end: { x: 1022, y: 452, w: 228, h: 52 } };
+const BTN = { skill: { x: 770, y: 448, w: 238, h: 46 }, end: { x: 1022, y: 448, w: 228, h: 46 },
+  wait: { x: 770, y: 502, w: 152, h: 40 }, danger: { x: 930, y: 502, w: 158, h: 40 }, undo: { x: 1096, y: 502, w: 154, h: 40 } };
 function drawPanel(t) {
   const x = 756, w = 494;
   panel(x, BY, w, 336);
@@ -592,23 +851,36 @@ function drawPanel(t) {
       text(String(b), cxp + 12, cyp + 33, 19, '#ffffff', 'left', 800);
     });
     if (k.skill) {
-      text('SKILL — ' + k.skill + (u.cd > 0 ? '  (ready in ' + u.cd + ')' : '  READY'), x + 28, BY + 232, 19, u.cd > 0 ? '#94a3b8' : '#fde68a', 'left', 800);
-      text(k.skillText, x + 28, BY + 258, 16, '#cbd5e1');
+      text('SKILL — ' + k.skill + (u.cd > 0 ? '  (ready in ' + u.cd + ')' : '  READY'), x + 28, BY + 224, 19, u.cd > 0 ? '#94a3b8' : '#fde68a', 'left', 800);
+      text(k.skillText, x + 28, BY + 248, 15.5, '#cbd5e1');
     }
+    const sts = Object.keys(u.status).filter(s => u.status[s] > 0);
+    const strongTxt = k.strong ? 'Clash +4 vs ' + k.strong.map(s => KINDS[s].name).join(', ') : '';
+    text([strongTxt, sts.map(s => STATUS_INFO[s].icon + ' ' + s + ' ' + u.status[s] + ' (' + STATUS_INFO[s].text + ')').join('  '),
+      u.prime ? '★ PRIME' + (u.enraged ? ' ENRAGED' : '') : '', u.defend > 0 ? 'DEFENDING' : '']
+      .filter(Boolean).join('   ·   ') || 'No status effects.',
+      x + 28, BY + 270, 15, sts.length ? '#fda4af' : '#8fb8cc');
     // forecast vs hovered enemy
     const hov = G.hover && unitAt(G.hover.x, G.hover.y);
     if (G.sel && hov && hov.side === 'foe' && G.targets.includes(hov)) {
       const f = forecast(G.sel, hov);
       ctx.fillStyle = 'rgba(251,113,133,.16)'; rr(x + 28, BY + 282, w - 56, 42, 9); ctx.fill();
+      const parts = [f.clash && 'clash +' + f.clash, f.flank && 'flank +' + f.flank,
+        f.support && 'support +' + f.support, f.kelp && 'kelp -' + f.kelp].filter(Boolean).join(' · ');
       text('FORECAST  ' + G.sel.name + ' deals ' + f.dmg + (f.lethal ? ' — LETHAL' : '') +
-        (f.counter ? '   ·   counter ' + f.counter : '   ·   no counter'),
-        x + w / 2, BY + 303, 18, '#ffe4e6', 'center', 800);
+        (parts ? '  (' + parts + ')' : '') + (f.counter ? '   ·   counter ' + f.counter : '   ·   no counter'),
+        x + w / 2, BY + 303, 17.5, '#ffe4e6', 'center', 800);
     } else {
       const ter = G.hover ? TERRAIN[tileAt(G.hover.x, G.hover.y)] : null;
+      const extra = G.hover && tileAt(G.hover.x, G.hover.y) === 'f' ? '  conceals vs ranged (-3)'
+        : G.hover && tileAt(G.hover.x, G.hover.y) === 'h' ? '  ranged +1 range here'
+        : G.hover && tileAt(G.hover.x, G.hover.y) === 'e' ? '  ERUPTS every 3rd round'
+        : G.hover && tileAt(G.hover.x, G.hover.y) === 's' ? '  end turn here to charge'
+        : G.hover && tileAt(G.hover.x, G.hover.y) === 'r' ? '  salvage: +6 HP once' : '';
       text(ter ? 'Tile: ' + ter.name + (ter.def ? '  +' + ter.def + ' DEF' : '') +
-        (ter.burn ? '  burns 3/round' : '') + (ter.heal ? '  heals 5/round' : '')
-        : 'Blue = move · red ring = in range · gold = skill',
-        x + 28, BY + 303, 16, '#a5c8dd');
+        (ter.burn ? '  burns 3/round' : '') + (ter.heal ? '  heals 5/round' : '') + extra
+        : objectiveText(),
+        x + 28, BY + 303, 15.5, '#a5c8dd');
     }
   }
   // buttons
@@ -616,14 +888,26 @@ function drawPanel(t) {
   const skillReady = su && su.side === 'hero' && !su.acted && su.cd === 0 && G.phase === 'player';
   ctx.fillStyle = G.skillMode ? '#b45309' : skillReady ? '#0f766e' : 'rgba(30,50,70,.8)';
   rr(BTN.skill.x, BTN.skill.y, BTN.skill.w, BTN.skill.h, 12); ctx.fill();
-  text(su && KINDS[su.kind].skill ? '✦ ' + KINDS[su.kind].skill : '✦ Skill', BTN.skill.x + BTN.skill.w / 2, BTN.skill.y + 26, 20, '#ffffff', 'center', 800);
+  text(su && KINDS[su.kind].skill ? '✦ ' + KINDS[su.kind].skill : '✦ Skill', BTN.skill.x + BTN.skill.w / 2, BTN.skill.y + 23, 20, '#ffffff', 'center', 800);
   ctx.fillStyle = G.phase === 'player' && !G.over ? '#be123c' : 'rgba(30,50,70,.8)';
   rr(BTN.end.x, BTN.end.y, BTN.end.w, BTN.end.h, 12); ctx.fill();
-  text(G.phase === 'player' ? 'END TURN ▸' : 'ENEMY TURN…', BTN.end.x + BTN.end.w / 2, BTN.end.y + 26, 20, '#ffffff', 'center', 800);
+  text(G.phase === 'player' ? 'END TURN ▸' : 'ENEMY TURN…', BTN.end.x + BTN.end.w / 2, BTN.end.y + 23, 20, '#ffffff', 'center', 800);
+  const small = (b, label, on) => {
+    ctx.fillStyle = on ? '#155e63' : 'rgba(30,50,70,.8)';
+    rr(b.x, b.y, b.w, b.h, 10); ctx.fill();
+    text(label, b.x + b.w / 2, b.y + 20, 16.5, '#ffffff', 'center', 800);
+  };
+  small(BTN.wait, '⛨ WAIT (W)', !!(su && su.side === 'hero' && G.phase === 'player'));
+  small(BTN.danger, G.danger ? '⚠ DANGER ON' : '⚠ DANGER (D)', G.danger);
+  small(BTN.undo, '↩ UNDO (U)', !!G.undo);
   // log
-  panel(x, 520, w, 172, 'rgba(6,18,30,.82)');
-  text('DIVE LOG', x + 24, 544, 14, '#5eead4', 'left', 800);
-  G.log.forEach((s, i) => text(s, x + 24, 572 + i * 17, 14.5, i === 0 ? '#f0fbff' : 'rgba(203,225,240,.72)'));
+  panel(x, 554, w, 138, 'rgba(6,18,30,.82)');
+  text('DIVE LOG', x + 24, 576, 14, '#5eead4', 'left', 800);
+  const mObj = MAPS[G.map];
+  text((mObj.objective === 'charge' ? '⚡ charge ' + G.charge + '/' + mObj.chargeNeed
+    : mObj.objective === 'behead' ? '★ down the Prime' : '⚔ rout ' + foes().length + ' left')
+    + (DIFF === 1 ? ' · HARD' : ''), x + w - 24, 576, 14, '#fde68a', 'right', 700);
+  G.log.slice(0, 6).forEach((s, i) => text(s, x + 24, 600 + i * 16, 14, i === 0 ? '#f0fbff' : 'rgba(203,225,240,.72)'));
 }
 // Revision keys for the cached top strip / side panel: every field that can
 // change what those regions show, and nothing else. When the key is stable
@@ -636,10 +920,12 @@ function topSig() {
 function panelSig() {
   const u = G.sel || (G.hover && unitAt(G.hover.x, G.hover.y));
   const hov = G.hover && unitAt(G.hover.x, G.hover.y);
-  let s = [G.map, G.phase, G.over || '', G.skillMode ? 1 : 0, G.units.indexOf(G.sel),
+  let s = [G.map, G.phase, G.over || '', G.skillMode ? 1 : 0, G.units.indexOf(G.sel), G.charge,
+    G.danger ? 1 : 0, G.undo ? 1 : 0, DIFF, foes().length,
     G.hover ? G.hover.x + ',' + G.hover.y : '-'].join('|');
   if (u) s += '|u' + [u.kind, u.side, u.hp, u.maxHp, u.level, u.moved ? 1 : 0,
-    u.acted ? 1 : 0, u.cd, u.x, u.y, u.guard].join(',');
+    u.acted ? 1 : 0, u.cd, u.x, u.y, u.guard, u.defend, u.prime ? 1 : 0, u.enraged ? 1 : 0,
+    Object.values(u.status).join('.')].join(',');
   if (hov) s += '|h' + [hov.kind, hov.hp, hov.x, hov.y, hov.guard,
     G.targets.includes(hov) ? 1 : 0].join(',');
   if (G.sel) s += '|s' + [G.sel.hp, G.sel.level, G.sel.x, G.sel.y, G.sel.guard].join(',');
@@ -665,7 +951,7 @@ function drawTop(t) {
     text(KINDS[u.kind].glyph, x, y + 1, 14, '#08222e', 'center', 900);
     ctx.globalAlpha = 1;
   });
-  text('Click unit → blue tile moves → red enemy strikes · Tab next · Space end turn',
+  text('Click unit → blue moves → red strikes · Q skill · W wait · D danger · U undo · N hard · Space end',
     1250, 72, 14.5, 'rgba(203,225,240,.85)', 'right');
 }
 function draw(t) {
@@ -718,16 +1004,57 @@ function draw(t) {
       rr(BX + x * TILE + 3, BY + y * TILE + 3, TILE - 6, TILE - 6, 9); ctx.stroke();
     }
   }
-  // enemy intent: dashed line to nearest hero
-  if (G.phase === 'player') {
-    ctx.save(); ctx.setLineDash([5, 7]); ctx.lineWidth = 1.6;
+  // vent eruption telegraph: vents pulse red the round before they blow
+  if (G.round % 3 === 2) {
+    const p = 0.45 + Math.sin(t * 7) * 0.3;
+    for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
+      if (tileAt(x, y) !== 'e') continue;
+      ctx.strokeStyle = 'rgba(248,113,113,' + p + ')'; ctx.lineWidth = 3;
+      rr(BX + x * TILE + 3, BY + y * TILE + 3, TILE - 6, TILE - 6, 9); ctx.stroke();
+      text('⚠', BX + x * TILE + TILE - 13, BY + y * TILE + 14, 15, '#fca5a5', 'center', 900);
+    }
+  }
+  // danger zone: every tile a foe could strike next phase
+  if (G.danger && G.phase === 'player') {
+    const danger = new Set();
     for (const f of foes()) {
-      const near = heroes().sort((a, b) => dist(f, a) - dist(f, b))[0];
-      if (!near || dist(f, near) > 5) continue;
-      ctx.strokeStyle = 'rgba(251,113,133,.4)';
-      ctx.beginPath(); ctx.moveTo(tileCX(f.x), tileCY(f.y)); ctx.lineTo(tileCX(near.x), tileCY(near.y)); ctx.stroke();
+      for (const [kk] of reachable(f, f.kind === 'stinger' && f.cd === 0 ? 2 : 0)) {
+        const [x, y] = kk.split(',').map(Number), r = rangeOf(f, x, y);
+        for (let tx = 0; tx < COLS; tx++) for (let ty = 0; ty < ROWS; ty++) {
+          const d = Math.abs(tx - x) + Math.abs(ty - y);
+          if (d >= r.rMin && d <= r.rMax) danger.add(key(tx, ty));
+        }
+      }
+    }
+    ctx.fillStyle = 'rgba(225,29,72,.30)';
+    for (const kk of danger) { const [x, y] = kk.split(',').map(Number);
+      rr(BX + x * TILE + 2, BY + y * TILE + 2, TILE - 4, TILE - 4, 8); ctx.fill(); }
+  }
+  // enemy intent: exact planned target + damage (solid = can hit, dashed = advancing)
+  if (G.phase === 'player') {
+    if (!G.focus || G.focus.dead) G.focus = pickFocus();
+    ctx.save(); ctx.lineWidth = 1.8;
+    for (const f of foes()) {
+      const intent = intentOf(f);
+      if (!intent) continue;
+      const canHit = intent.dmg !== null;
+      if (!canHit && dist(f, intent.target) > 6) continue;
+      ctx.setLineDash(canHit ? [] : [5, 7]);
+      ctx.strokeStyle = canHit ? 'rgba(251,113,133,.75)' : 'rgba(251,113,133,.35)';
+      ctx.beginPath(); ctx.moveTo(tileCX(f.x), tileCY(f.y) - 6);
+      ctx.lineTo(tileCX(intent.target.x), tileCY(intent.target.y) - 6); ctx.stroke();
+      if (canHit) {
+        const mx = (tileCX(f.x) + tileCX(intent.target.x)) / 2, my = (tileCY(f.y) + tileCY(intent.target.y)) / 2 - 14;
+        ctx.fillStyle = 'rgba(80,7,36,.9)'; ctx.beginPath(); ctx.arc(mx, my, 12, 0, 7); ctx.fill();
+        text('-' + intent.dmg, mx, my + 1, 12.5, '#fecdd3', 'center', 900);
+      }
     }
     ctx.restore();
+    if (G.focus && !G.focus.dead) {
+      ctx.strokeStyle = 'rgba(253,224,71,.9)'; ctx.lineWidth = 2.2; ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.arc(tileCX(G.focus.x), tileCY(G.focus.y) - 4, 34, 0, 7); ctx.stroke(); ctx.setLineDash([]);
+      text('FOCUS', tileCX(G.focus.x), tileCY(G.focus.y) - 44, 11, '#fde68a', 'center', 900);
+    }
   }
   // cursor + hover
   ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.lineWidth = 2.4;
@@ -808,7 +1135,7 @@ function clickTile(x, y) {
   }
   if (u && u.side === 'hero') { select(u); beep(520, 0.05, 'sine', 0.03); return; }
   if (sel && u && u.side === 'foe' && G.targets.includes(u)) {
-    sel.acted = true; strike(sel, u); afterAction(sel); return;
+    sel.acted = true; G.undo = null; strike(sel, u); afterAction(sel); return;
   }
   if (sel && !sel.moved && G.reach.has(key(x, y))) {
     moveUnit(sel, x, y); select(sel);
@@ -824,6 +1151,9 @@ cv.addEventListener('pointermove', e => {
 cv.addEventListener('pointerdown', e => {
   const p = toLogical(e);
   if (inBtn(p, BTN.end)) { endTurn(); return; }
+  if (inBtn(p, BTN.wait)) { waitDefend(G.sel); return; }
+  if (inBtn(p, BTN.danger)) { G.danger = !G.danger; log('Danger zone ' + (G.danger ? 'shown — red tiles are in enemy reach.' : 'hidden.')); return; }
+  if (inBtn(p, BTN.undo)) { undoMove(); return; }
   if (inBtn(p, BTN.skill)) {
     const u = G.sel;
     if (u && u.side === 'hero' && !u.acted && u.cd === 0 && G.phase === 'player') {
@@ -852,6 +1182,14 @@ addEventListener('keydown', e => {
   else if (e.key.toLowerCase() === 'q') {
     const u = G.sel;
     if (u && !u.acted && u.cd === 0) { if (u.kind === 'warden') useSkill(u, u.x, u.y); else G.skillMode = !G.skillMode; }
+  }
+  else if (e.key.toLowerCase() === 'w') waitDefend(G.sel);
+  else if (e.key.toLowerCase() === 'u') undoMove();
+  else if (e.key.toLowerCase() === 'd') { G.danger = !G.danger; log('Danger zone ' + (G.danger ? 'shown.' : 'hidden.')); }
+  else if (e.key.toLowerCase() === 'n') {
+    DIFF = DIFF === 0 ? 1 : 0;
+    log('Difficulty: ' + (DIFF === 1 ? 'HARD — foes +2 ATK, +20% HP.' : 'NORMAL.'));
+    startMap(G.map, false);
   }
 });
 
@@ -886,9 +1224,10 @@ if (shot === 'cover' || shot === 'battle') {
   const foePos = [[7, 2], [8, 4], [7, 5], [9, 3], [8, 1], [7, 6]];
   foes().forEach((u, i) => { if (foePos[i]) { u.x = u.px = foePos[i][0]; u.y = u.py = foePos[i][1]; } });
   foes()[0].hp = 13; foes()[2].hp = 9; heroes()[0].hp = 27;
-  G.round = 3; G.banner = null;
-  log('Sera hits Noise Husk for 9 (13 HP left)');
-  log('Round 3 — your move, ' + foes().length + ' hostiles remain.');
+  foes()[0].status.mark = 2; foes()[1].status.burn = 2; heroes()[1].status.acid = 1;
+  G.round = 2; G.banner = null; G.danger = true; G.focus = pickFocus();
+  log('⚠ Vents glow hotter — eruption next round!');
+  log('The pack fixates on ' + G.focus.name + ' — danger zone shown.');
   select(heroes().find(u => u.kind === 'archer'));
   G.hover = { x: 7, y: 2 };
 } else if (shot === 'skill') {
@@ -902,6 +1241,14 @@ if (shot === 'cover' || shot === 'battle') {
   burst(7, 4, '#ff7a59', 30, 200); burst(7, 5, '#ffd166', 22, 160);
   floatText(7, 4, 'FLARE NOVA', '#ffd166');
   log('Maren charges Flare Nova — choose the blast centre.');
+} else if (shot === 'kelp') {
+  // Kelp Hollow mid-charge: diver on the beacon, danger zone on, ambush warned
+  const pos = { warden: [4, 4], lancer: [5, 3], archer: [3, 6], pyre: [4, 2], medic: [3, 4] };
+  for (const u of heroes()) { const [x, y] = pos[u.kind]; u.x = u.px = x; u.y = u.py = y; u.level = 2; }
+  G.round = 3; G.charge = 1; G.banner = null; G.danger = true; G.focus = pickFocus();
+  log('⚠ Something fast is circling the kelp…');
+  log('Bram holds the beacon — charge 1/3!');
+  select(heroes().find(u => u.kind === 'lancer'));
 } else if (shot === 'victory') {
   for (const u of foes()) { u.dead = true; u.hp = 0; }
   heroes().forEach((u, i) => { u.level = 2; u.hp = u.maxHp; u.x = u.px = 4 + i; u.y = u.py = 3 + (i % 2); });

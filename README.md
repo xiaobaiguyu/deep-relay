@@ -10,15 +10,27 @@ Open `game/index.html` in a desktop browser (works offline, no build step).
 
 - Click a diver, then a blue tile to move (the number is the terrain cost).
 - Red-ringed enemies are in range — hover for the damage forecast and counter.
-- Each diver moves once and acts once per round, in any order.
-- ✦ Skill button (or Q): Bulkhead guard, Cutting Line, Sonar Pulse, Flare Nova, Mend.
-  Skills cool down for 3 rounds.
-- END TURN (or Space) hands over to the enemy. Tab cycles divers, arrows + Enter
-  play by keyboard, Esc cancels.
-- Terrain matters: kelp and wrecks give cover, rock shelves boost attack,
-  thermal vents burn 3 HP a round, sonar beacons heal 5, trenches block movement.
-- Dashed coral lines telegraph which diver each enemy is hunting.
-- Clear all three relays. Divers gain levels between maps.
+  The forecast explains itself: clash +4 against favoured prey, flank +2 with
+  an ally opposite, support +1 per adjacent ally, kelp concealment −3 vs ranged.
+- Each diver moves once and acts once per round, in any order. WAIT (W) braces
+  for +4 DEF and +3 HP; UNDO (U) takes back a move; DANGER (D) paints every
+  tile the enemy can strike next phase.
+- ✦ Skill button (or Q): Bulkhead guard, Cutting Line, Sonar Pulse (slows),
+  Flare Nova (burns), Mend (heals and cleanses). Skills cool down for 3 rounds.
+- Status effects stack the fight: burn, acid (−2 DEF), hex (−3 ATK),
+  slow (−2 MOVE, no counter), mark (+2 damage taken).
+- The noise-born fight back with skills of their own — Brute shockwaves shove
+  your line apart, Sirens hex your strongest diver, Spitters melt armour,
+  Stingers dash, Husks swarm — and the whole pack focus-fires one diver,
+  ringed FOCUS. Solid intent lines show exact incoming damage.
+- Terrain fights too: kelp conceals, rock shelves grant ranged units +1 range,
+  wrecks can be salvaged once (+6 HP), sonar beacons heal and bank charge,
+  and thermal vents ERUPT every 3rd round (telegraphed the round before).
+- Three relays, three objectives: rout the Broken Relay, charge the Kelp
+  Hollow beacon (end 3 turns on it, ambush incoming), then behead the
+  Pressure Prime — who enrages and sheds husks as he weakens.
+- END TURN (or Space) hands over to the enemy. Tab cycles divers, arrows +
+  Enter play by keyboard, N toggles HARD mode. Finish for an S/A/B/C rating.
 
 ## Structure
 
