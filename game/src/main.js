@@ -648,16 +648,16 @@ function draw(t) {
   if (G.banner && G.banner.t < 2.6) {
     const a = G.banner.t < 0.25 ? G.banner.t / 0.25 : G.banner.t > 2.1 ? (2.6 - G.banner.t) / 0.5 : 1;
     ctx.globalAlpha = clamp(a, 0, 1) * 0.96;
-    panel(240, 292, 800, 128, 'rgba(4,24,40,.92)');
+    panel(240, 292, 800, 128, '#04182c');
     text(G.banner.title, 640, 340, 42, '#f0fbff', 'center', 900);
     text(G.banner.sub, 640, 386, 20, '#5eead4', 'center', 600);
     ctx.globalAlpha = 1;
   }
   if (G.over) {
-    panel(340, 560, 600, 64, 'rgba(4,24,40,.92)');
+    panel(340, 448, 600, 64, '#04182c');
     text(G.over === 'victory' ? '★ ALL RELAYS HELD — click to dive again ★'
       : G.over === 'mapclear' ? '▶ Next relay — click to continue' : '↻ Click to retry this relay',
-      640, 592, 23, '#fde68a', 'center', 900);
+      640, 480, 23, '#fde68a', 'center', 900);
   }
 }
 
@@ -769,7 +769,7 @@ if (shot === 'cover' || shot === 'battle') {
   foes()[0].hp = 13; foes()[2].hp = 9; heroes()[0].hp = 27;
   G.round = 3; G.banner = null;
   log('Sera hits Noise Husk for 9 (13 HP left)');
-  log('Round 3 — your move, 6 hostiles remain.');
+  log('Round 3 — your move, ' + foes().length + ' hostiles remain.');
   select(heroes().find(u => u.kind === 'archer'));
   G.hover = { x: 7, y: 2 };
 } else if (shot === 'skill') {
