@@ -9,6 +9,10 @@
 // Mouse: click a unit, click a blue tile to move, click a red enemy to strike.
 // Keys: arrows+Enter, Tab next unit, Q skill, W wait/defend, U undo move,
 // D danger zone, N difficulty, Space ends turn.
+// First screen is a mission briefing (objective, three-step controls,
+// NORMAL/HARD pick); a coach bar under the board always names the next
+// step, END TURN asks twice while divers are still ready, and every map
+// ends on a debrief panel with the dive's numbers.
 
 const W = 1280, H = 720;
 const COLS = 11, ROWS = 8, TILE = 64;
@@ -110,6 +114,7 @@ function makeUnit(kind, side, x, y) {
     summoned: 0, status: { burn: 0, acid: 0, hex: 0, slow: 0, mark: 0 } };
 }
 let DIFF = 0; // 0 normal, 1 hard (foes +2 ATK, +20% HP) — N cycles, restarts map
+let briefing = false; // mission-briefing overlay, shown once at boot
 function startMap(idx, keepLevels) {
   const m = MAPS[idx];
   const old = keepLevels && G ? Object.fromEntries(G.units.filter(u => u.side === 'hero').map(u => [u.kind, u])) : {};
@@ -117,6 +122,7 @@ function startMap(idx, keepLevels) {
   G = { map: idx, round: 1, phase: 'player', units: [], sel: null, hover: null, cursor: { x: 1, y: 3 },
     reach: new Map(), targets: [], skillMode: false, log: [], particles: [], floats: [], shots: [],
     banner: null, shake: 0, over: null, busy: false, kills: 0, totalKills: prevKills, totalRounds: prevRounds,
+    endArm: 0, // timestamp of first END TURN press while divers are ready
     charge: 0, danger: false, undo: null, salvaged: new Set(), warned: new Set(), focus: null };
   for (const [kind, x, y] of m.heroes) {
     const u = makeUnit(kind, 'hero', x, y);
@@ -141,6 +147,18 @@ function objectiveText() {
   if (m.objective === 'charge') return 'Objective: beacon charge ' + G.charge + '/' + m.chargeNeed + ' (end turn on the beacon) or rout.';
   if (m.objective === 'behead') { const p = G.units.find(u => u.prime); return 'Objective: down the Pressure Prime' + (p && !p.dead ? ' (' + p.hp + ' HP)' : '') + '.'; }
   return 'Objective: silence all ' + foes().length + ' noise-born.';
+}
+// One-line objective with live progress for the always-on top ribbon:
+// remaining hostiles, beacon charge, or the Prime's remaining HP.
+function objectiveShort() {
+  const m = MAPS[G.map];
+  if (m.objective === 'charge')
+    return '⚡ Charge the beacon ' + G.charge + '/' + m.chargeNeed + ' — or silence all ' + foes().length;
+  if (m.objective === 'behead') {
+    const p = G.units.find(u => u.prime);
+    return '★ Down the Pressure Prime' + (p && !p.dead ? ' — ' + p.hp + '/' + p.maxHp + ' HP' : '');
+  }
+  return '⚔ Silence all noise-born — ' + foes().length + ' left';
 }
 const tileAt = (x, y) => MAPS[G.map].grid[y][x];
 const unitAt = (x, y) => G.units.find(u => !u.dead && u.x === x && u.y === y);
@@ -224,12 +242,30 @@ let AC = null;
 function beep(f, d = 0.08, type = 'sine', g = 0.05) {
   try {
     AC = AC || new (window.AudioContext || window.webkitAudioContext)();
+    if (AC.state === 'suspended') AC.resume();
     const o = AC.createOscillator(), gn = AC.createGain();
     o.type = type; o.frequency.value = f;
     gn.gain.setValueAtTime(g, AC.currentTime);
     gn.gain.exponentialRampToValueAtTime(0.0001, AC.currentTime + d);
     o.connect(gn).connect(AC.destination); o.start(); o.stop(AC.currentTime + d);
   } catch (e) { /* silent */ }
+}
+// Layered cues: short pitch sequences so select / kill / warn / win / lose
+// are told apart by ear. All reuse beep(); a blocked AudioContext (no user
+// gesture yet) simply stays silent and never throws into gameplay.
+function cue(name) {
+  const seq = {
+    start: [[440, 0], [660, 90], [880, 180]],
+    kill: [[880, 0], [1318, 70]],
+    diverDown: [[392, 0], [311, 130], [233, 260]],
+    warn: [[220, 0], [220, 140]],
+    mapclear: [[659, 0], [784, 110], [1046, 220]],
+    victory: [[523, 0], [659, 120], [784, 240], [1046, 360], [1318, 520]],
+    defeat: [[330, 0], [262, 180], [196, 380]],
+  }[name] || [];
+  for (const [f, ms] of seq)
+    setTimeout(() => beep(f, name === 'victory' || name === 'defeat' ? 0.34 : 0.14,
+      name === 'warn' ? 'square' : 'triangle', 0.05), ms);
 }
 const tileCX = x => BX + x * TILE + TILE / 2;
 const tileCY = y => BY + y * TILE + TILE / 2;
@@ -265,8 +301,13 @@ function hurt(u, dmg, src) {
   }
   if (u.hp <= 0 && !u.dead) {
     u.dead = true; u.hp = 0;
-    burst(u.x, u.y, KINDS[u.kind].color, 34, 190);
-    floatText(u.x, u.y, 'DOWN', '#ffffff');
+    burst(u.x, u.y, KINDS[u.kind].color, 40, 210);
+    // Kill feedback reads at a glance: gold SILENCED for a noise-born the
+    // crew put down, red DIVER DOWN when one of ours falls.
+    if (u.side === 'hero') { floatText(u.x, u.y, 'DIVER DOWN', '#fb7185'); cue('diverDown'); }
+    else if (src && src.side === 'hero') { floatText(u.x, u.y, 'SILENCED', '#fde68a'); cue('kill'); }
+    else floatText(u.x, u.y, 'DOWN', '#ffffff');
+    G.shake = Math.max(G.shake, 5);
     log(u.name + ' is down!');
     if (src && src.side === 'hero') { G.kills++; G.totalKills++; gainXp(src, 40); }
     if (G.sel === u) G.sel = null;
@@ -398,6 +439,7 @@ function diveRating() {
   return { rank: score >= 78 ? 'S' : score >= 62 ? 'A' : score >= 45 ? 'B' : 'C', rounds, alive };
 }
 function checkEnd() {
+  if (G.over) return true; // debrief already up; never re-celebrate
   const m = MAPS[G.map];
   const prime = G.units.find(u => u.prime);
   const won = foes().length === 0
@@ -411,13 +453,16 @@ function checkEnd() {
       banner('THE DEEP GOES QUIET — RANK ' + r.rank,
         'Three relays held in ' + r.rounds + ' rounds, ' + r.alive + '/5 divers standing. Click to play again.');
     }
-    beep(784, 0.3); setTimeout(() => beep(1046, 0.4), 160);
+    cue(G.over === 'victory' ? 'victory' : 'mapclear');
+    // Celebration: beacon-gold bursts over every standing diver.
+    for (const h of heroes()) burst(h.x, h.y, '#fde68a', 26, 170);
+    burst(5, 3, '#5eead4', 44, 240);
     try { localStorage.setItem('ember-banner-cleared', String(G.map + 1)); } catch (e) {}
     return true;
   }
   if (heroes().length === 0) {
     G.over = 'defeat'; banner('THE LIGHT GOES OUT', 'The noise takes this relay. Click to dive again.');
-    beep(196, 0.5, 'triangle', 0.06);
+    cue('defeat'); G.shake = Math.max(G.shake, 8);
     return true;
   }
   return false;
@@ -974,9 +1019,11 @@ function drawPanel(t) {
   ctx.fillStyle = G.skillMode ? '#b45309' : skillReady ? '#0f766e' : 'rgba(30,50,70,.8)';
   rr(BTN.skill.x, BTN.skill.y, BTN.skill.w, BTN.skill.h, 12); ctx.fill();
   text(su && KINDS[su.kind].skill ? '✦ ' + KINDS[su.kind].skill : '✦ Skill', BTN.skill.x + BTN.skill.w / 2, BTN.skill.y + 23, 20, '#ffffff', 'center', 800);
-  ctx.fillStyle = G.phase === 'player' && !G.over ? '#be123c' : 'rgba(30,50,70,.8)';
+  const armed = G.endArm && Date.now() - G.endArm < 4000;
+  ctx.fillStyle = armed ? '#b45309' : G.phase === 'player' && !G.over ? '#be123c' : 'rgba(30,50,70,.8)';
   rr(BTN.end.x, BTN.end.y, BTN.end.w, BTN.end.h, 12); ctx.fill();
-  text(G.phase === 'player' ? 'END TURN ▸' : 'ENEMY TURN…', BTN.end.x + BTN.end.w / 2, BTN.end.y + 23, 20, '#ffffff', 'center', 800);
+  text(armed ? '⚠ END ANYWAY?' : G.phase === 'player' ? 'END TURN ▸' : 'ENEMY TURN…',
+    BTN.end.x + BTN.end.w / 2, BTN.end.y + 23, 20, '#ffffff', 'center', 800);
   const small = (b, label, on) => {
     ctx.fillStyle = on ? '#155e63' : 'rgba(30,50,70,.8)';
     rr(b.x, b.y, b.w, b.h, 10); ctx.fill();
@@ -998,7 +1045,9 @@ function drawPanel(t) {
 // change what those regions show, and nothing else. When the key is stable
 // the layer is blitted instead of re-rasterising ~70 text runs per frame.
 function topSig() {
-  let s = G.map + '|' + G.round + '|' + foes().length + '|' + G.units.indexOf(G.sel);
+  const prime = G.units.find(u => u.prime);
+  let s = G.map + '|' + G.round + '|' + foes().length + '|' + G.units.indexOf(G.sel)
+    + '|' + G.charge + '|' + DIFF + '|' + (prime ? prime.hp + (prime.dead ? 'd' : '') : '-');
   for (const u of G.units) if (!u.dead) s += '|' + u.kind + u.side[0] + (u.moved && u.acted ? 1 : 0);
   return s;
 }
@@ -1007,6 +1056,7 @@ function panelSig() {
   const hov = G.hover && unitAt(G.hover.x, G.hover.y);
   let s = [G.map, G.phase, G.over || '', G.skillMode ? 1 : 0, G.units.indexOf(G.sel), G.charge,
     G.danger ? 1 : 0, G.undo ? 1 : 0, DIFF, foes().length,
+    G.endArm ? Math.min(4, Math.floor((Date.now() - G.endArm) / 1000)) : 0,
     G.hover ? G.hover.x + ',' + G.hover.y : '-'].join('|');
   if (u) s += '|u' + [u.kind, u.side, u.hp, u.maxHp, u.level, u.moved ? 1 : 0,
     u.acted ? 1 : 0, u.cd, u.x, u.y, u.guard, u.defend, u.prime ? 1 : 0, u.enraged ? 1 : 0,
@@ -1088,8 +1138,165 @@ function drawTop(t) {
     text(KINDS[u.kind].glyph, x, y + 1, 14, '#08222e', 'center', 900);
     ctx.globalAlpha = 1;
   });
-  text('Click unit → blue moves → red strikes · Q skill · W wait · D danger · U undo · N hard · Space end',
-    1250, 72, 14.5, 'rgba(203,225,240,.85)', 'right');
+  // Always-on objective + difficulty, where the old controls line sat
+  // (controls now live in the briefing and the coach bar).
+  text(objectiveShort() + '   ·   ' + (DIFF === 1 ? 'HARD' : 'NORMAL'),
+    1250, 72, 16.5, DIFF === 1 ? '#fb923c' : '#fde68a', 'right', 800);
+}
+// ---------- coach bar: the next step, always named ----------
+// Sits in the free strip under the board. Pure read of game state; the
+// ready pips mirror each diver (dim = moved and acted, ring = selected).
+function readyHeroes() { return heroes().filter(h => !h.moved || !h.acted); }
+function drawCoach(t) {
+  if (G.over || briefing) return;
+  const x = 30, y = 628, w = 704, h = 64;
+  const ready = readyHeroes();
+  const armed = G.endArm && Date.now() - G.endArm < 4000 && G.phase === 'player';
+  let msg, sub, fill = 'rgba(8,25,40,.88)', ink = '#f0fbff';
+  if (armed) {
+    msg = '⚠ ' + ready.length + (ready.length === 1 ? ' diver is' : ' divers are') + ' still ready';
+    sub = 'Press END TURN again to hand over anyway — or keep commanding.';
+    fill = 'rgba(69,26,3,.94)'; ink = '#fde68a';
+  } else if (G.phase !== 'player') {
+    msg = 'Noise-born moving…'; sub = 'Watch who they hunt — the FOCUS diver needs cover.';
+    ink = '#fda4af';
+  } else if (G.skillMode && G.sel) {
+    msg = 'Choose a gold tile for ' + KINDS[G.sel.kind].skill;
+    sub = KINDS[G.sel.kind].skillText + '  ·  Esc cancels.';
+    ink = '#fde68a';
+  } else if (!ready.length) {
+    msg = 'All divers done — END TURN ▸'; sub = 'Space or the red button hands over to the noise-born.';
+    fill = 'rgba(6,40,32,.92)'; ink = '#6ee7b7';
+  } else if (G.sel && G.sel.side === 'hero' && !G.sel.acted && G.targets.length) {
+    msg = G.sel.name + ': strike a red-ringed enemy';
+    sub = 'Hover for the damage forecast · Q skill · W wait/defend.';
+  } else if (G.sel && G.sel.side === 'hero' && !G.sel.moved) {
+    msg = G.sel.name + ': click a blue tile to move';
+    sub = 'The number is terrain cost · kelp and wrecks grant cover.';
+  } else if (G.sel && G.sel.side === 'hero' && !G.sel.acted) {
+    msg = G.sel.name + ': act, or brace with WAIT';
+    sub = 'Q skill · W wait (+4 DEF, +3 HP) · U undo the move.';
+  } else {
+    msg = 'Select a diver to command'; sub = 'Tab cycles the ready crew · D paints danger tiles.';
+  }
+  panel(x, y, w, h, fill);
+  text('NEXT', x + 24, y + 14, 11, '#7dd3fc', 'left', 900);
+  text(msg, x + 24, y + 35, 20, ink, 'left', 800);
+  text(sub, x + 24, y + 55, 12.5, 'rgba(203,225,240,.8)', 'left', 600);
+  // ready pips, right-aligned
+  const hs = heroes();
+  text('READY ' + ready.length + '/' + hs.length, x + w - 24, y + 16, 12, '#7dd3fc', 'right', 800);
+  hs.forEach((u, i) => {
+    const px = x + w - 24 - (hs.length - 1 - i) * 34, py = y + 42;
+    ctx.globalAlpha = (!u.moved || !u.acted) ? 1 : 0.3;
+    ctx.fillStyle = KINDS[u.kind].color;
+    ctx.beginPath(); ctx.arc(px, py, 12, 0, 7); ctx.fill();
+    text(KINDS[u.kind].glyph, px, py + 1, 12, '#08222e', 'center', 900);
+    ctx.globalAlpha = 1;
+    if (G.sel === u) {
+      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(px, py, 15.5, 0, 7); ctx.stroke();
+    }
+  });
+}
+
+// ---------- debrief: persistent win / clear / lose panel ----------
+function drawDebrief(t) {
+  if (!G.over) return;
+  const r = diveRating();
+  const x = 320, y = 216, w = 640, h = 300;
+  if (G.over === 'defeat') { ctx.fillStyle = 'rgba(20,2,8,.45)'; ctx.fillRect(0, 0, W, H); }
+  panel(x, y, w, h, 'rgba(4,24,44,.97)');
+  const title = G.over === 'victory' ? '★ THE DEEP GOES QUIET ★'
+    : G.over === 'mapclear' ? 'RELAY HELD' : 'THE LIGHT GOES OUT';
+  text(title, 640, y + 44, 36, G.over === 'defeat' ? '#fb7185' : '#f0fbff', 'center', 900);
+  const sub = G.over === 'victory' ? 'All three relays held. The beacon sings again.'
+    : G.over === 'mapclear' ? MAPS[G.map].title + ' cleared — next: ' + MAPS[G.map + 1].title
+    : 'The noise takes ' + MAPS[G.map].title + '.';
+  text(sub, 640, y + 80, 17, '#5eead4', 'center', 600);
+  if (G.over === 'victory') {
+    ctx.fillStyle = '#b45309'; ctx.beginPath(); ctx.arc(640, y + 140, 34, 0, 7); ctx.fill();
+    ctx.strokeStyle = '#fde68a'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(640, y + 140, 34, 0, 7); ctx.stroke();
+    text(r.rank, 640, y + 142, 40, '#fff7ed', 'center', 900);
+    text('DIVE RANK', 640, y + 190, 12, '#7dd3fc', 'center', 800);
+  }
+  const stats = G.over === 'victory'
+    ? [['Rounds', r.rounds], ['Silenced', G.totalKills], ['Divers standing', r.alive + '/5'],
+       ['Difficulty', DIFF === 1 ? 'HARD' : 'NORMAL']]
+    : [['Rounds', G.round], ['Silenced', G.kills], ['Divers standing', heroes().length + '/5'],
+       ['Difficulty', DIFF === 1 ? 'HARD' : 'NORMAL']];
+  stats.forEach(([a, b], i) => {
+    const cxp = x + 44 + i * 142;
+    ctx.fillStyle = 'rgba(45,212,191,.10)'; rr(cxp, y + 204, 130, 48, 9); ctx.fill();
+    text(a.toUpperCase(), cxp + 65, y + 218, 11, '#7dd3fc', 'center', 800);
+    text(String(b), cxp + 65, y + 238, 20, '#ffffff', 'center', 800);
+  });
+  if (G.over === 'defeat')
+    text('Tip: D paints danger tiles · WAIT braces +4 DEF · hover shows exact forecasts.',
+      640, y + 190, 15, '#fda4af', 'center', 600);
+  if (G.over === 'mapclear')
+    text(MAPS[G.map + 1].goal, 640, y + 190, 15.5, '#fde68a', 'center', 600);
+  const pulse = 0.85 + Math.sin(t * 4) * 0.15;
+  ctx.globalAlpha = pulse;
+  ctx.fillStyle = '#0f766e'; rr(490, y + h - 58, 300, 44, 12); ctx.fill();
+  ctx.globalAlpha = 1;
+  text(G.over === 'victory' ? '▶ DIVE AGAIN' : G.over === 'mapclear' ? '▶ NEXT RELAY' : '↻ RETRY THIS RELAY',
+    640, y + h - 36, 19, '#ffffff', 'center', 900);
+}
+
+// ---------- mission briefing: first screen ----------
+const BRIEF = { normal: { x: 350, y: 488, w: 260, h: 52 },
+  hard: { x: 670, y: 488, w: 260, h: 52 }, start: { x: 490, y: 560, w: 300, h: 58 } };
+function drawBriefing(t) {
+  if (!briefing) return;
+  ctx.fillStyle = 'rgba(2,10,18,.74)'; ctx.fillRect(0, 0, W, H);
+  panel(230, 48, 820, 624, 'rgba(4,24,44,.97)');
+  text('DEEP RELAY', 640, 102, 52, '#f0fbff', 'center', 900);
+  text('last shift of the abyssal relay — five divers, three stations, one long night',
+    640, 140, 16.5, '#7dd3fc', 'center', 600);
+  text('THE MISSION', 300, 182, 13, '#5eead4', 'left', 900);
+  const missions = [
+    ['I', 'The Broken Relay', 'silence every noise-born'],
+    ['II', 'Kelp Hollow', 'charge the beacon 3 turns — or silence them all'],
+    ['III', 'The Last Relay', 'down the Pressure Prime; the rest will scatter'],
+  ];
+  missions.forEach(([n, name, goal], i) => {
+    const yy = 210 + i * 30;
+    ctx.fillStyle = '#155e63'; ctx.beginPath(); ctx.arc(322, yy, 13, 0, 7); ctx.fill();
+    text(n, 322, yy + 1, 13, '#ecfeff', 'center', 900);
+    text(name, 348, yy, 18, '#f0fbff', 'left', 800);
+    text('— ' + goal, 560, yy, 16.5, 'rgba(203,225,240,.9)', 'left', 600);
+  });
+  text('HOW TO COMMAND', 300, 314, 13, '#5eead4', 'left', 900);
+  const steps = [
+    ['1', '#38bdf8', 'Select a diver, click a BLUE tile to move (number = terrain cost).'],
+    ['2', '#fb7185', 'Click a RED-ringed enemy to strike — hover first for the exact forecast.'],
+    ['3', '#facc15', 'Q skill · W wait/defend · D danger tiles · then END TURN (Space).'],
+  ];
+  steps.forEach(([n, color, s], i) => {
+    const yy = 344 + i * 32;
+    ctx.fillStyle = color; ctx.beginPath(); ctx.arc(322, yy, 13, 0, 7); ctx.fill();
+    text(n, 322, yy + 1, 14, '#08222e', 'center', 900);
+    text(s, 348, yy, 17, '#e2f3ff', 'left', 600);
+  });
+  text('Red intent lines show exactly who the pack will hit, and for how much. Plan around them.',
+    640, 452, 15.5, '#fda4af', 'center', 600);
+  const diffBtn = (b, label, sub, on, color) => {
+    ctx.fillStyle = on ? color : 'rgba(30,50,70,.85)'; rr(b.x, b.y, b.w, b.h, 12); ctx.fill();
+    if (on) { ctx.strokeStyle = '#f0fbff'; ctx.lineWidth = 2.5; rr(b.x, b.y, b.w, b.h, 12); ctx.stroke(); }
+    text(label, b.x + b.w / 2, b.y + 18, 19, '#ffffff', 'center', 900);
+    text(sub, b.x + b.w / 2, b.y + 38, 13, 'rgba(240,251,255,.85)', 'center', 600);
+  };
+  diffBtn(BRIEF.normal, 'NORMAL', 'the intended dive', DIFF === 0, '#0f766e');
+  diffBtn(BRIEF.hard, 'HARD', 'foes +2 ATK, +20% HP', DIFF === 1, '#b45309');
+  const pulse = 0.88 + Math.sin(t * 4) * 0.12;
+  ctx.globalAlpha = pulse;
+  ctx.fillStyle = '#be123c'; rr(BRIEF.start.x, BRIEF.start.y, BRIEF.start.w, BRIEF.start.h, 14); ctx.fill();
+  ctx.globalAlpha = 1;
+  text('▶ START DIVE', 640, BRIEF.start.y + 29, 24, '#ffffff', 'center', 900);
+  text('Enter starts · N switches difficulty in game (restarts the map)',
+    640, 646, 13.5, 'rgba(203,225,240,.75)', 'center', 600);
 }
 function draw(t) {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -1256,8 +1463,9 @@ function draw(t) {
   }
   ctx.globalAlpha = 1;
   if (!paintLayer(layer('panel', 756, BY, 494, 588), panelSig(), () => drawPanel(t))) drawPanel(t);
-  // banner
-  if (G.banner && G.banner.t < 2.6) {
+  drawCoach(t);
+  // banner (the debrief panel supersedes it once a map ends)
+  if (G.banner && G.banner.t < 2.6 && !G.over && !briefing) {
     const a = G.banner.t < 0.25 ? G.banner.t / 0.25 : G.banner.t > 2.1 ? (2.6 - G.banner.t) / 0.5 : 1;
     ctx.globalAlpha = clamp(a, 0, 1) * 0.96;
     panel(240, 292, 800, 128, '#04182c');
@@ -1265,12 +1473,8 @@ function draw(t) {
     text(G.banner.sub, 640, 386, 20, '#5eead4', 'center', 600);
     ctx.globalAlpha = 1;
   }
-  if (G.over) {
-    panel(340, 448, 600, 64, '#04182c');
-    text(G.over === 'victory' ? '★ ALL RELAYS HELD — click to dive again ★'
-      : G.over === 'mapclear' ? '▶ Next relay — click to continue' : '↻ Click to retry this relay',
-      640, 480, 23, '#fde68a', 'center', 900);
-  }
+  drawDebrief(t);
+  drawBriefing(t);
 }
 
 // ---------- input ----------
@@ -1284,7 +1488,25 @@ function tileFromPoint(p) {
   const x = Math.floor((p.x - BX) / TILE), y = Math.floor((p.y - BY) / TILE);
   return x >= 0 && y >= 0 && x < COLS && y < ROWS ? { x, y } : null;
 }
+// UI-only END TURN guard: while divers are still ready the first press
+// only arms a warning (coach bar + button turn amber for 4s); the second
+// press hands over. The endTurn() API itself is untouched, so automated
+// play that drives it directly is never stalled by the guard.
+function requestEndTurn() {
+  if (briefing) { briefing = false; cue('start'); return; }
+  if (G.phase !== 'player' || G.over) return;
+  const ready = readyHeroes();
+  if (ready.length && !(G.endArm && Date.now() - G.endArm < 4000)) {
+    G.endArm = Date.now(); cue('warn');
+    log('⚠ ' + ready.length + ' diver(s) still ready — END TURN again to confirm.');
+    return;
+  }
+  G.endArm = 0;
+  endTurn();
+}
 function clickTile(x, y) {
+  briefing = false; // API play dismisses the briefing and still acts
+  G.endArm = 0;
   if (G.over) {
     if (G.over === 'mapclear') startMap(G.map + 1, true);
     else if (G.over === 'victory') startMap(0, false);
@@ -1316,7 +1538,18 @@ cv.addEventListener('pointermove', e => {
 });
 cv.addEventListener('pointerdown', e => {
   const p = toLogical(e);
-  if (inBtn(p, BTN.end)) { endTurn(); return; }
+  if (briefing) {
+    if (inBtn(p, BRIEF.normal) || inBtn(p, BRIEF.hard)) {
+      const want = inBtn(p, BRIEF.hard) ? 1 : 0;
+      if (want !== DIFF) { DIFF = want; startMap(0, false); }
+      beep(660, 0.07, 'triangle', 0.04);
+      return; // stay on the briefing so START is a deliberate press
+    }
+    briefing = false; cue('start');
+    log('Dive started — ' + objectiveText());
+    return;
+  }
+  if (inBtn(p, BTN.end)) { requestEndTurn(); return; }
   if (inBtn(p, BTN.wait)) { waitDefend(G.sel); return; }
   if (inBtn(p, BTN.danger)) { G.danger = !G.danger; log('Danger zone ' + (G.danger ? 'shown — red tiles are in enemy reach.' : 'hidden.')); return; }
   if (inBtn(p, BTN.undo)) { undoMove(); return; }
@@ -1332,11 +1565,23 @@ cv.addEventListener('pointerdown', e => {
   if (t) clickTile(t.x, t.y);
   else if (G.over) clickTile(0, 0);
 });
+addEventListener('blur', () => { if (G) G.endArm = 0; }); // stale confirm dies
 addEventListener('keydown', e => {
+  if (briefing) {
+    if (e.key === 'Enter' || e.key === ' ' || e.key === 'Escape') {
+      e.preventDefault(); briefing = false; cue('start');
+    } else if (e.key.toLowerCase() === 'n') {
+      DIFF = DIFF === 0 ? 1 : 0; startMap(0, false); beep(660, 0.07, 'triangle', 0.04);
+    }
+    return;
+  }
   if (e.key === 'Tab') { e.preventDefault();
     const ready = heroes().filter(h => !h.moved || !h.acted);
     if (ready.length) select(ready[(ready.indexOf(G.sel) + 1) % ready.length]);
-  } else if (e.key === ' ' || e.key === 'Spacebar') { e.preventDefault(); endTurn(); }
+  } else if (e.key === ' ' || e.key === 'Spacebar') {
+    e.preventDefault();
+    if (!e.repeat) requestEndTurn(); // held Space must not self-confirm
+  }
   else if (e.key === 'Escape') { G.skillMode = false; if (G.sel) select(G.sel); }
   else if (e.key.startsWith('Arrow')) {
     e.preventDefault();
@@ -1356,6 +1601,8 @@ addEventListener('keydown', e => {
     DIFF = DIFF === 0 ? 1 : 0;
     log('Difficulty: ' + (DIFF === 1 ? 'HARD — foes +2 ATK, +20% HP.' : 'NORMAL.'));
     startMap(G.map, false);
+    banner(DIFF === 1 ? 'HARD MODE' : 'NORMAL MODE',
+      DIFF === 1 ? 'Foes +2 ATK, +20% HP — map restarted.' : 'The intended dive — map restarted.');
   }
 });
 
@@ -1381,10 +1628,13 @@ function frame(now) {
 requestAnimationFrame(frame);
 }
 
-// ---------- boot & staged screenshot scenes (?shot=cover|battle|skill|victory) ----------
+// ---------- boot & staged screenshot scenes (?shot=briefing|cover|battle|skill|kelp|victory) ----------
 const q = new URLSearchParams(location.search);
 startMap(clamp(parseInt(q.get('map') || '0', 10) || 0, 0, MAPS.length - 1), false);
 const shot = q.get('shot');
+// Real players land on the mission briefing; staged scenes skip it so the
+// battle screenshots stay clean, except ?shot=briefing which poses it.
+briefing = !shot || shot === 'briefing';
 if (shot === 'cover' || shot === 'battle') {
   // mid-battle: heroes advanced, one foe wounded, archer selected with targets in range
   const pos = { warden: [4, 3], lancer: [5, 4], archer: [4, 2], pyre: [3, 5], medic: [3, 6] };
@@ -1411,6 +1661,7 @@ if (shot === 'cover' || shot === 'battle') {
   log('Maren charges Flare Nova — choose the blast centre.');
 } else if (shot === 'kelp') {
   // Kelp Hollow mid-charge: diver on the beacon, danger zone on, ambush warned
+  startMap(1, false);
   const pos = { warden: [4, 4], lancer: [5, 3], archer: [3, 6], pyre: [4, 2], medic: [3, 4] };
   for (const u of heroes()) { const [x, y] = pos[u.kind]; u.x = u.px = x; u.y = u.py = y; u.level = 2; }
   G.round = 3; G.charge = 1; G.banner = null; G.danger = true; G.focus = pickFocus();
@@ -1418,12 +1669,15 @@ if (shot === 'cover' || shot === 'battle') {
   log('Bram holds the beacon — charge 1/3!');
   select(heroes().find(u => u.kind === 'lancer'));
 } else if (shot === 'victory') {
+  // True finale debrief: third relay, Prime down, rank panel up.
+  startMap(2, false);
   for (const u of foes()) { u.dead = true; u.hp = 0; }
-  heroes().forEach((u, i) => { u.level = 2; u.hp = u.maxHp; u.x = u.px = 4 + i; u.y = u.py = 3 + (i % 2); });
-  G.round = 6; G.kills = 6;
+  heroes().forEach((u, i) => { u.level = 3; u.maxHp += 8; u.hp = u.maxHp; u.x = u.px = 4 + i; u.y = u.py = 3 + (i % 2); });
+  G.round = 5; G.kills = 8; G.totalKills = 19; G.totalRounds = 11;
   checkEnd(); if (G.banner) G.banner.t = 0.6;
   log('The relay is held. The beacon sings again.');
   select(heroes()[0]);
 }
-window.__deepRelay = { get state() { return G; }, clickTile, endTurn, startMap, reachable, forecast };
+window.__deepRelay = { get state() { return G; }, get briefing() { return briefing; },
+  clickTile, endTurn, requestEndTurn, startMap, reachable, forecast };
 requestAnimationFrame(frame);
