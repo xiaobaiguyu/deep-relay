@@ -26,3 +26,7 @@ Open `game/index.html` in a desktop browser (works offline, no build step).
 - `main.ts` — hands the game in: copies `game/` and `screenshots/` to `/output`
   and writes the dossier with the vendored make.fun library.
 - `screenshots/` — real renders of the game (`?shot=cover|battle|skill|victory`).
+
+[![make.fun · best-turn-based-tactics-game-20261213-1600](https://make.fun/badge/best-turn-based-tactics-game-20261213-1600.svg)](https://make.fun/bounty/best-turn-based-tactics-game-20261213-1600?utm_source=github&utm_medium=readme&utm_campaign=best-turn-based-tactics-game-20261213-1600)
+[![rank](https://make.fun/badge/best-turn-based-tactics-game-20261213-1600/xiaobaiguyu/deep-relay/rank.svg)](https://make.fun/bounty/best-turn-based-tactics-game-20261213-1600/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-turn-based-tactics-game-20261213-1600)
+[![reward](https://make.fun/badge/best-turn-based-tactics-game-20261213-1600/xiaobaiguyu/deep-relay/reward.svg)](https://make.fun/bounty/best-turn-based-tactics-game-20261213-1600?utm_source=github&utm_medium=readme&utm_campaign=best-turn-based-tactics-game-20261213-1600)
